@@ -254,34 +254,21 @@ export function AiPanel() {
 
           <SectionCard title={t("handoff")}>
             <p className="text-xs text-muted-foreground">{t("handoffHint")}</p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="ai-handoff">{t("handoffTo")}</Label>
-                <NativeSelect
-                  id="ai-handoff"
-                  value={form.handoff_agent_id ?? ""}
-                  onChange={(e) => set("handoff_agent_id", e.target.value || null)}
-                  className="h-10 w-full"
-                >
-                  <option value="">{t("handoffAssigned")}</option>
-                  {members.map((m) => (
-                    <option key={m.user_id} value={m.user_id}>
-                      {m.full_name || m.email || m.user_id}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="ai-max">{t("maxReplies")}</Label>
-                <Input
-                  id="ai-max"
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={form.max_replies}
-                  onChange={(e) => set("max_replies", Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
-                />
-              </div>
+            <div className="max-w-sm space-y-1.5">
+              <Label htmlFor="ai-handoff">{t("handoffTo")}</Label>
+              <NativeSelect
+                id="ai-handoff"
+                value={form.handoff_agent_id ?? ""}
+                onChange={(e) => set("handoff_agent_id", e.target.value || null)}
+                className="h-10 w-full"
+              >
+                <option value="">{t("handoffAssigned")}</option>
+                {members.map((m) => (
+                  <option key={m.user_id} value={m.user_id}>
+                    {m.full_name || m.email || m.user_id}
+                  </option>
+                ))}
+              </NativeSelect>
             </div>
           </SectionCard>
         </div>

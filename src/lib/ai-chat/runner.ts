@@ -336,13 +336,6 @@ async function run({ accountId, conversationId, contactId, text }: AiInbound) {
     }
   }
 
-  await resetCapAfterQuiet(db, accountId, conversationId);
-  const { data: claimed } = await db.rpc("claim_ai_reply_slot", {
-    conversation_id: conversationId,
-    max_replies: assistant.maxReplies,
-  });
-  if (claimed !== true) return handoff("The assistant reached its reply limit for this chat.");
-
   let decision;
   try {
     // "Start new" (migration 071): only what was said after it. Separate
@@ -375,25 +368,6 @@ async function run({ accountId, conversationId, contactId, text }: AiInbound) {
   if (decision.handoff) return handoff(decision.reason);
   await sendAsBot(db, accountId, conversationId, decision.reply);
   return { replied: true, handedOff: false };
-}
-
-/**
- * Start the reply count again when the assistant hasn't replied in this
- * chat for SESSION_GAP_HOURS: the cap is a guard against a runaway
- * conversation, not a lifetime allowance.
- */
-async function resetCapAfterQuiet(db: Db, accountId: string, conversationId: string) {
-  const { data: last } = await db
-    .from("messages")
-    .select("created_at")
-    .eq("conversation_id", conversationId)
-    .eq("ai_generated", true)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  const lastAt = last?.created_at ? Date.parse(last.created_at as string) : 0;
-  if (Date.now() - lastAt < SESSION_GAP_HOURS * 3_600_000) return;
-  await db.from("conversations").update({ ai_reply_count: 0 }).eq("id", conversationId).eq("account_id", accountId);
 }
 
 /**
@@ -518,6 +492,7 @@ async function handOff(
     agentId,
   }: { accountId: string; conversationId: string; contactId: string; reason: string; agentId: string | null },
 ) {
+  console.warn("[ai-chat] handoff (silent):", { conversationId, reason });
   const patch: Record<string, unknown> = { ai_handoff_summary: reason };
   if (agentId) patch.assigned_agent_id = agentId;
   await db.from("conversations").update(patch).eq("id", conversationId).eq("account_id", accountId);
