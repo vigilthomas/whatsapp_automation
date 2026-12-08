@@ -34,7 +34,7 @@ import { hhmm } from "@/lib/booking/schedule";
 import { minutesOf } from "@/lib/booking/settings";
 import { candidateDays, dayLabel, timeLabel, zonedInstant, type Busy, type Slot } from "@/lib/booking/slots";
 
-export const TOOL_NAMES = ["find_times", "book", "my_appointments", "cancel", "reschedule"] as const;
+export const TOOL_NAMES = ["find_times", "book", "my_appointments", "confirm", "cancel", "reschedule"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 export interface ToolCall {
@@ -72,6 +72,7 @@ export interface OwnAppointment {
  */
 export interface CustomerBookings {
   list: () => Promise<OwnAppointment[]>;
+  confirm?: (id: string) => Promise<"ok" | "already" | "gone">;
   cancel: (id: string) => Promise<"ok" | "gone">;
   move: (
     id: string,
@@ -90,6 +91,8 @@ export type ToolResult = { ok: true; [key: string]: unknown } | { ok: false; err
 /** Times listed per day; enough to choose from without flooding the prompt (and a small model's token budget). */
 const MAX_TIMES_PER_DAY = 8;
 const HHMM = /^\d{2}:\d{2}$/;
+const padTime = (t: string) => (/^\d:\d{2}$/.test(t.trim()) ? `0${t.trim()}` : t.trim());
+const padStart = (s: string) => s.trim().replace(/^(\d{4}-\d{2}-\d{2})[ T](\d:\d{2})$/, "$1 0$2");
 /** Days returned when the customer didn't name one. */
 const DAYS_WHEN_UNSPECIFIED = 3;
 const ANY = /^(any|anyone|any stylist|any doctor|no preference|)$/i;
@@ -187,8 +190,9 @@ export async function findTimes(deps: BookingDeps, call: ToolCall): Promise<Tool
 
   const byDay = await slotsByDay(r.state, deps, days);
   const out: { date: string; label: string; times: { time: string; stylist: string | null }[] }[] = [];
+  const after = padTime(call.after);
   for (const day of days) {
-    const from = HHMM.test(call.after) ? call.after : "";
+    const from = HHMM.test(after) ? after : "";
     const slots = (byDay.get(day) ?? []).filter((s) => !from || localTime(s, day, deps) >= from);
     if (slots.length === 0) continue;
     out.push({
@@ -202,7 +206,7 @@ export async function findTimes(deps: BookingDeps, call: ToolCall): Promise<Tool
     return {
       ok: false,
       error: call.date
-        ? `No free times on ${call.date}${HHMM.test(call.after) ? ` from ${call.after}` : ""}.`
+        ? `No free times on ${call.date}${HHMM.test(after) ? ` from ${after}` : ""}.`
         : "No free times in the booking window.",
       openDays: call.date ? open.filter((d) => d !== call.date).slice(0, 7) : [],
     };
@@ -215,7 +219,7 @@ const START = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})$/;
 export async function bookTime(deps: BookingDeps, call: ToolCall): Promise<ToolResult> {
   const r = resolve(deps, call);
   if (isResult(r)) return r;
-  const m = START.exec(call.start.trim());
+  const m = START.exec(padStart(call.start));
   if (!m) return { ok: false, error: 'start must be "YYYY-MM-DD HH:MM" from a find_times result.' };
   const [, day, time] = m;
   if (!candidateDays(deps.config, deps.now).includes(day)) {
@@ -320,6 +324,23 @@ async function ownUpcoming(deps: AiDeps, id: string): Promise<OwnAppointment | n
   return a && isUpcoming(a, deps.now) ? a : null;
 }
 
+export async function confirmAppointment(deps: AiDeps, call: ToolCall): Promise<ToolResult> {
+  const a = await ownUpcoming(deps, call.appointment);
+  if (!a || !deps.own) return { ok: false, error: NOT_YOURS };
+  const d = describeOwn(a, deps);
+  if (a.status === "confirmed") {
+    return { ok: true, alreadyConfirmed: true, confirmed: { service: d.service, stylist: d.stylist, date: d.date, time: d.time } };
+  }
+  if (!deps.own.confirm) return { ok: false, error: "Confirming isn't available right now." };
+  const res = await deps.own.confirm(a.id);
+  if (res === "gone") return { ok: false, error: CHANGED };
+  return {
+    ok: true,
+    ...(res === "already" ? { alreadyConfirmed: true } : {}),
+    confirmed: { service: d.service, stylist: d.stylist, date: d.date, time: d.time },
+  };
+}
+
 export async function cancelAppointment(deps: AiDeps, call: ToolCall): Promise<ToolResult> {
   const a = await ownUpcoming(deps, call.appointment);
   if (!a || !deps.own) return { ok: false, error: NOT_YOURS };
@@ -337,16 +358,17 @@ export async function rescheduleAppointment(deps: AiDeps, call: ToolCall): Promi
   // "Rahul Nair (Demo)") still means the current one.
   const current = stylistName(a.doctor_id, deps);
   const asked = norm(call.stylist);
-  const same = !asked || ANY.test(asked) || (current && (norm(current).includes(asked) || asked.includes(norm(current))));
+  const same = !asked || (current && (norm(current).includes(asked) || asked.includes(norm(current))));
+  const nextStylist = ANY.test(asked) && asked ? "any" : same ? (current ?? "any") : call.stylist;
   const r = resolve(free, {
     ...call,
     service: a.service ?? "",
-    stylist: same ? (current ?? "any") : call.stylist,
+    stylist: nextStylist,
   });
   if (isResult(r)) {
     return r.ok ? r : { ...r, error: `${r.error} (Rescheduling keeps the service; for another service, book a new appointment.)` };
   }
-  const m = START.exec(call.start.trim());
+  const m = START.exec(padStart(call.start));
   if (!m) return { ok: false, error: 'start must be "YYYY-MM-DD HH:MM" from a find_times result.' };
   const [, day, time] = m;
   if (!candidateDays(deps.config, deps.now).includes(day)) {
@@ -393,6 +415,8 @@ export async function runTool(deps: AiDeps, call: ToolCall): Promise<ToolResult>
         return await bookTime(deps, call);
       case "my_appointments":
         return await myAppointments(deps);
+      case "confirm":
+        return await confirmAppointment(deps, call);
       case "cancel":
         return await cancelAppointment(deps, call);
       case "reschedule":

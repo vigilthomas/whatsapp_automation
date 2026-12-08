@@ -327,10 +327,56 @@ describe("rescheduleAppointment", () => {
   });
 });
 
+describe("confirmAppointment", () => {
+  it("confirms a scheduled upcoming appointment and handles already-confirmed or invalid ones", async () => {
+    const confirm = vi.fn(async () => "ok" as const);
+    const o = { ...own(), confirm };
+    const d = deps({ own: o });
+    const res = await runTool(d, call({ tool: "confirm", appointment: "a-up" }));
+    expect(res).toMatchObject({ ok: true, confirmed: { service: "Hair Spa" } });
+    expect(confirm).toHaveBeenCalledWith("a-up");
+
+    // Past / missing ones are refused
+    expect(await runTool(d, call({ tool: "confirm", appointment: "a-past" }))).toMatchObject({ ok: false });
+    expect(await runTool(d, call({ tool: "confirm", appointment: "nope" }))).toMatchObject({ ok: false });
+  });
+
+  it("succeeds with alreadyConfirmed when the appointment is already confirmed", async () => {
+    const confirm = vi.fn(async () => "ok" as const);
+    const o = {
+      ...own([{ id: "a-conf", service: "Hair Spa", doctor_id: "d2", branch_id: "b2", starts_at: "2025-11-26T04:30:00Z", ends_at: "2025-11-26T05:30:00Z", status: "confirmed" }]),
+      confirm,
+    };
+    const res = await runTool(deps({ own: o }), call({ tool: "confirm", appointment: "a-conf" }));
+    expect(res).toMatchObject({ ok: true, alreadyConfirmed: true });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("reschedule stylist & single-digit hour handling", () => {
+  it("allows switching to any free stylist when stylist is explicitly 'any'", async () => {
+    // d2 (Rahul) is busy at 11:00 on 2025-11-27, while d1 (Anjali) is free
+    const o = own();
+    const busy = async () => [{ id: "other", doctor_id: "d2", starts_at: "2025-11-27T05:30:00Z", ends_at: "2025-11-27T06:30:00Z" }];
+    const d = deps({ own: o, busy });
+    const res = await rescheduleAppointment(d, call({ tool: "reschedule", appointment: "a-up", stylist: "any", start: "2025-11-27 11:00" }));
+    expect(res).toMatchObject({ ok: true, moved: { stylist: "Anjali Menon" } });
+  });
+
+  it("normalizes single-digit hours like 9:00 in findTimes and bookTime", async () => {
+    const d = deps();
+    const found = await findTimes(d, call({ tool: "find_times", service: "Hair Spa", date: "2025-11-25", after: "9:00" }));
+    expect(found).toMatchObject({ ok: true });
+    const booked = await bookTime(d, call({ tool: "book", service: "Hair Spa", stylist: "any", start: "2025-11-25 9:00" }));
+    expect(booked).toMatchObject({ ok: true });
+  });
+});
+
 describe("runTool routing", () => {
   it("routes the new actions", async () => {
-    const o = own();
+    const o = { ...own(), confirm: vi.fn(async () => "ok" as const) };
     expect(await runTool(deps({ own: o }), call({ tool: "my_appointments" }))).toMatchObject({ ok: true });
+    expect(await runTool(deps({ own: o }), call({ tool: "confirm", appointment: "a-up" }))).toMatchObject({ ok: true });
     expect(await runTool(deps({ own: o }), call({ tool: "cancel", appointment: "a-up" }))).toMatchObject({ ok: true });
   });
 });

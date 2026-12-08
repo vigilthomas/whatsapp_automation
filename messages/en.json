@@ -2569,7 +2569,7 @@
       "knowledgeHint": "It already knows your [[business]] name, opening hours, holidays, services and [[staffs]]. Add anything else [[customers]] ask about: fees, payment, parking, preparation, tone.",
       "instructionsPlaceholder": "e.g. A standard visit costs ₹500. We accept UPI and cards. Free parking behind the building. Be friendly and brief.",
       "handoff": "When the assistant doesn't know",
-      "handoffHint": "The chat switches to Human, is assigned to this person and they get a notification. The [[customer]] is told a team member will reply.",
+      "handoffHint": "The chat is assigned to this person and they get a notification. The [[customer]] is told a team member will reply. Only a person can switch the chat to Human.",
       "handoffTo": "Hand chats to",
       "handoffAssigned": "Whoever the chat is assigned to",
       "maxReplies": "AI replies per chat before handing over",

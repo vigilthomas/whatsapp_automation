@@ -50,19 +50,29 @@ export function PresenceHeartbeat() {
 
     const beat = async () => {
       if (cancelled) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       // Coalesce bursts: a tab refocus fires visibilitychange AND focus
       // together, so skip a beat within 1s of the last to avoid two RPCs
       // in the same frame. The 30s interval is never affected.
       const t = Date.now();
       if (t - lastBeatAt < 1_000) return;
       lastBeatAt = t;
-      const { error } = await supabase.rpc("touch_presence", {
-        p_status: currentStatus(),
-      });
-      if (error && !cancelled) {
-        // Non-fatal: presence is best-effort. Log once per failure so a
-        // misconfigured RPC is visible without spamming.
-        console.error("[PresenceHeartbeat] touch_presence failed:", error.message);
+      try {
+        const { error } = await supabase.rpc("touch_presence", {
+          p_status: currentStatus(),
+        });
+        if (error && !cancelled) {
+          // Transient network/offline errors are expected on a background
+          // heartbeat; don't trigger Next.js's console.error overlay for them.
+          const isNetworkError = /failed to fetch|networkerror|load failed|fetch failed/i.test(
+            error.message,
+          );
+          if (!isNetworkError) {
+            console.warn("[PresenceHeartbeat] touch_presence failed:", error.message);
+          }
+        }
+      } catch {
+        // Non-fatal: presence is best-effort.
       }
     };
 

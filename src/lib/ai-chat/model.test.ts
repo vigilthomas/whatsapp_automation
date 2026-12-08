@@ -30,7 +30,8 @@ describe("parseModelReply", () => {
     expect(DEFAULT_HANDOFF_REPLY).toBe("Thanks for your message. A member of our team will reply to you shortly.");
   });
 
-  it("reads the appointment id for cancel and reschedule", () => {
+  it("reads the appointment id for confirm, cancel and reschedule", () => {
+    expect(parseModelReply('{"action":"confirm","appointment":"6f1c-a"}').tool).toMatchObject({ tool: "confirm", appointment: "6f1c-a" });
     expect(parseModelReply('{"action":"cancel","appointment":"6f1c-a"}').tool).toMatchObject({ tool: "cancel", appointment: "6f1c-a" });
     expect(parseModelReply('{"action":"reschedule","appointment_id":"6f1c-a","start":"2025-11-25 10:00"}').tool).toMatchObject({
       tool: "reschedule",
@@ -38,6 +39,24 @@ describe("parseModelReply", () => {
       start: "2025-11-25 10:00",
     });
     expect(parseModelReply('{"action":"my_appointments"}').tool).toMatchObject({ tool: "my_appointments" });
+  });
+
+  it("accepts doctor/service_name/id aliases and split date+time", () => {
+    expect(
+      parseModelReply('{"action":"book","service_name":"Consultation","doctor":"Dr. Anjali","date":"2025-11-25","time":"10:00","name":"Meera"}').tool,
+    ).toMatchObject({
+      tool: "book",
+      service: "Consultation",
+      stylist: "Dr. Anjali",
+      start: "2025-11-25 10:00",
+      name: "Meera",
+    });
+    expect(parseModelReply('{"action":"confirm","id":"6f1c-a"}').tool).toMatchObject({ tool: "confirm", appointment: "6f1c-a" });
+  });
+
+  it("preserves Malayalam and Manglish replies", () => {
+    const ml = parseModelReply('{"reply":"നാളെ രാവിലെ 10:00 am-ന് ബുക്ക് ചെയ്യട്ടെ?","handoff":false}');
+    expect(ml).toEqual({ reply: "നാളെ രാവിലെ 10:00 am-ന് ബുക്ക് ചെയ്യട്ടെ?", handoff: false, reason: "" });
   });
 
   it("marks an unreadable answer so the caller can ask once more", () => {
@@ -105,9 +124,18 @@ describe("buildSystemPrompt", () => {
     expect(withBooking).not.toContain("To cancel or move an existing booking, hand the chat to staff");
   });
 
-  it("names the languages and scripts to answer in", () => {
-    const prompt = buildSystemPrompt({ clinicName: "X", clinic: DEFAULT_CLINIC_SETTINGS, services: [], doctors: [], today: "today" });
+  it("names the languages, scripts, and reminder/confirm actions", () => {
+    const prompt = buildSystemPrompt({
+      clinicName: "X",
+      clinic: DEFAULT_CLINIC_SETTINGS,
+      services: [],
+      doctors: [],
+      today: "today",
+      booking: { todayIso: "2025-11-24", timezone: "Asia/Kolkata", daysAhead: 14, customerName: null },
+    });
     expect(prompt).toContain("Malayalam");
+    expect(prompt).toContain("ഓർമ്മിപ്പിക്കണം");
+    expect(prompt).toContain('"action": "confirm"');
     expect(prompt).toContain("Hindi");
   });
 

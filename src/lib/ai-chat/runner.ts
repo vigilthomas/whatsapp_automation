@@ -31,10 +31,10 @@
 // whose appointments it sees, and cancel/reschedule filter by
 // account_id AND contact_id again in the update.
 //
-// If it can't answer, or anything fails, the chat is handed to staff:
-// switched to Human, assigned to the handoff agent, the agent notified,
-// and the customer sent DEFAULT_HANDOFF_REPLY. A failure never leaves the
-// customer unanswered by the bot *and* invisible to staff.
+// If it can't answer, or anything fails, the chat is flagged for staff:
+// assigned to the handoff agent, the agent notified, and the customer
+// sent DEFAULT_HANDOFF_REPLY. Mode is never switched automatically —
+// only a person can switch between Bot and Human in the inbox.
 //
 // Never throws.
 // ============================================================
@@ -42,9 +42,13 @@
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { sendMessageToConversation } from "@/lib/whatsapp/send-message";
+import { fillTemplateParams, suggestTemplateValues } from "@/lib/whatsapp/template-autofill";
+import { loadAutofillContext } from "@/lib/whatsapp/template-autofill-server";
+import { templateVariables } from "@/lib/whatsapp/template-validators";
+import type { MessageTemplate } from "@/types";
 import { parseClinicSettings } from "@/lib/clinic/settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
-import { DEFAULT_HANDOFF_REPLY, RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, toTurns, type ChatTurn } from "./model";
+import { RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, toTurns, type ChatTurn } from "./model";
 import { PROVIDERS, complete, isAiProvider, type AiProvider } from "./provider";
 import { runTool, type AiDeps, type CustomerBookings, type OwnAppointment, type ToolCall, type ToolResult } from "./booking";
 import { converse } from "./conversation";
@@ -169,11 +173,12 @@ export function toolRunner(
   db: Db,
   {
     accountId,
+    conversationId,
     contactId,
     bookingConfig,
     customerName,
     dryRun = false,
-  }: { accountId: string; contactId: string | null; bookingConfig: BookingConfig; customerName: string | null; dryRun?: boolean },
+  }: { accountId: string; conversationId?: string; contactId: string | null; bookingConfig: BookingConfig; customerName: string | null; dryRun?: boolean },
 ): (call: ToolCall) => Promise<ToolResult> {
   let deps: AiDeps | null = null;
   return async (call) => {
@@ -182,18 +187,26 @@ export function toolRunner(
       const base = await loadDeps({ accountId, contactId: contactId ?? "00000000-0000-0000-0000-000000000000" }, bookingConfig);
       const real = contactId ? ownBookings(db, accountId, contactId, base) : emptyBookings;
       deps = dryRun
-        ? { ...base, book: async () => "ok", own: { list: real.list, cancel: async () => "ok", move: async () => "ok" } }
+        ? { ...base, book: async () => "ok", own: { list: real.list, confirm: async () => "ok", cancel: async () => "ok", move: async () => "ok" } }
         : { ...base, own: real };
     }
     const result = await runTool(deps, call);
-    if (!dryRun && contactId && call.tool === "book" && result.ok && call.name && !customerName) {
-      // Like the booking assistant: fill in a missing contact name, never overwrite one.
-      await db
-        .from("contacts")
-        .update({ name: call.name })
-        .eq("id", contactId)
-        .eq("account_id", accountId)
-        .or("name.is.null,name.eq.");
+    if (!dryRun && contactId && call.tool === "book" && result.ok) {
+      if (call.name && !customerName) {
+        // Like the booking assistant: fill in a missing contact name, never overwrite one.
+        await db
+          .from("contacts")
+          .update({ name: call.name })
+          .eq("id", contactId)
+          .eq("account_id", accountId)
+          .or("name.is.null,name.eq.");
+      }
+      if (conversationId) {
+        const booked = (result as { booked?: { service?: string | null; stylist?: string | null; date?: string; time?: string } }).booked;
+        await sendAppointmentConfirmedTemplate(db, accountId, conversationId, contactId, call.start, booked).catch((err) =>
+          console.error("[ai-chat] confirmation template failed:", err),
+        );
+      }
     }
     return result;
   };
@@ -217,6 +230,29 @@ function ownBookings(db: Db, accountId: string, contactId: string, deps: Pick<Ai
         .limit(50);
       if (error) throw error;
       return (data ?? []) as OwnAppointment[];
+    },
+    confirm: async (id) => {
+      const { data, error } = await db
+        .from("appointments")
+        .update({ status: "confirmed" })
+        .eq("id", id)
+        .eq("account_id", accountId)
+        .eq("contact_id", contactId)
+        .eq("status", "scheduled")
+        .gt("starts_at", new Date().toISOString())
+        .select("id");
+      if (error) throw error;
+      if (data?.length) return "ok";
+      const { data: existing } = await db
+        .from("appointments")
+        .select("status")
+        .eq("id", id)
+        .eq("account_id", accountId)
+        .eq("contact_id", contactId)
+        .eq("status", "confirmed")
+        .gt("starts_at", new Date().toISOString())
+        .maybeSingle();
+      return existing ? "already" : "gone";
     },
     cancel: async (id) => {
       const { data, error } = await db
@@ -329,7 +365,7 @@ async function run({ accountId, conversationId, contactId, text }: AiInbound) {
     ({ decision } = await converse({
       ask: askFor(assistant),
       turns,
-      run: toolRunner(db, { accountId, contactId, bookingConfig: assistant.bookingConfig, customerName: assistant.customerName }),
+      run: toolRunner(db, { accountId, conversationId, contactId, bookingConfig: assistant.bookingConfig, customerName: assistant.customerName }),
     }));
   } catch (err) {
     console.error("[ai-chat] model call failed:", err);
@@ -408,6 +444,70 @@ async function sendAsBot(db: Db, accountId: string, conversationId: string, text
   await db.from("messages").update({ ai_generated: true, sender_type: "bot" }).eq("id", sent.messageId);
 }
 
+/**
+ * Send the approved `appointment_confirmed` WhatsApp template (if the
+ * account has one) right after the AI books an appointment, filling
+ * {{time}}, {{service}}, {{token_num}}, etc. from the booking.
+ */
+async function sendAppointmentConfirmedTemplate(
+  db: Db,
+  accountId: string,
+  conversationId: string,
+  contactId: string,
+  startStr: string,
+  booked?: { service?: string | null; stylist?: string | null; date?: string; time?: string },
+) {
+  const { data: tplRow } = await db
+    .from("message_templates")
+    .select("*")
+    .eq("account_id", accountId)
+    .eq("name", "appointment_confirmed")
+    .eq("status", "approved")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!tplRow) return;
+
+  const tpl = tplRow as MessageTemplate;
+  const { keys, named } = templateVariables(tpl.body_text);
+  let params: string[] = [];
+  if (keys.length > 0) {
+    const day = startStr.trim().slice(0, 10);
+    const { count } = /^\d{4}-\d{2}-\d{2}$/.test(day)
+      ? await db
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("account_id", accountId)
+          .gte("starts_at", `${day}T00:00:00Z`)
+          .lte("starts_at", `${day}T23:59:59Z`)
+      : { count: 1 };
+    const tokenNum = String(Math.max(1, count ?? 1));
+    const displayTime = booked?.date && booked?.time ? `${booked.date}, ${booked.time}` : booked?.time || startStr;
+    const overrides: Record<string, string> = {
+      time: displayTime,
+      service: booked?.service ?? "",
+      token_num: tokenNum,
+      ...(booked?.stylist ? { doctor: booked.stylist, stylist: booked.stylist } : {}),
+    };
+    if (named) {
+      const ctx = await loadAutofillContext(db, accountId, contactId);
+      const suggested = suggestTemplateValues(keys, true, ctx);
+      params = fillTemplateParams(keys, overrides, suggested).params;
+    } else {
+      params = [displayTime, booked?.service ?? "", tokenNum].slice(0, keys.length);
+    }
+  }
+
+  const sent = await sendMessageToConversation(db, accountId, {
+    conversationId,
+    messageType: "template",
+    templateName: tpl.name,
+    templateLanguage: tpl.language,
+    templateParams: params,
+  });
+  await db.from("messages").update({ ai_generated: true, sender_type: "bot" }).eq("id", sent.messageId);
+}
+
 async function handOff(
   db: Db,
   {
@@ -418,15 +518,9 @@ async function handOff(
     agentId,
   }: { accountId: string; conversationId: string; contactId: string; reason: string; agentId: string | null },
 ) {
-  const patch: Record<string, unknown> = { ai_mode: "human", ai_handoff_summary: reason };
+  const patch: Record<string, unknown> = { ai_handoff_summary: reason };
   if (agentId) patch.assigned_agent_id = agentId;
   await db.from("conversations").update(patch).eq("id", conversationId).eq("account_id", accountId);
-
-  // Tell the customer — always the same fixed message. Best effort: a
-  // closed 24 h window or a bad number must not stop the handoff itself.
-  await sendAsBot(db, accountId, conversationId, DEFAULT_HANDOFF_REPLY).catch((err) =>
-    console.error("[ai-chat] handoff message failed:", err),
-  );
 
   if (agentId) {
     await db.from("notifications").insert({
@@ -440,5 +534,5 @@ async function handOff(
       body: reason,
     });
   }
-  return { replied: true, handedOff: true };
+  return { replied: false, handedOff: true };
 }
