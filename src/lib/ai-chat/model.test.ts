@@ -149,6 +149,11 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("2026-12-15 Tuesday\n");
     expect(prompt).not.toContain("— closed");
     expect(prompt).toContain("check again every time");
+    // After booking: the template card carries the details; the reply only offers next steps.
+    expect(prompt).toContain("do NOT repeat");
+    expect(prompt).toContain("• See your upcoming appointments");
+    expect(prompt).toContain("• Reschedule an appointment");
+    expect(prompt).toContain("• Cancel an appointment");
     expect(prompt).toContain("[id 3f2c2001] Consultation — Dr. Rohan Mathew — Tuesday, 15 December at 12:30 pm — scheduled");
     expect(prompt).toContain('No service named → "Consultation"');
     // Never a canned holding message; a handover sends nothing.
