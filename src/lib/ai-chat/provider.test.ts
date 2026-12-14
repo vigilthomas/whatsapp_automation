@@ -93,6 +93,19 @@ describe("complete (OpenAI-compatible providers)", () => {
     expect(JSON.parse(String(init.body)).response_format).toEqual({ type: "json_object" });
   });
 
+  it("calls Gemini at Google's OpenAI-compatible address with the key and JSON mode", async () => {
+    const fetchMock = ok('{"reply":"hi"}');
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await complete({ provider: "gemini", model: "gemini-2.5-flash", apiKey: "AIza_x", system: "s", turns: [{ role: "user", content: "q" }] });
+    expect(out).toBe('{"reply":"hi"}');
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer AIza_x");
+    const body = JSON.parse(String(init.body));
+    expect(body.model).toBe("gemini-2.5-flash");
+    expect(body.response_format).toEqual({ type: "json_object" });
+  });
+
   it("calls NVIDIA without JSON mode", async () => {
     const fetchMock = ok("x");
     vi.stubGlobal("fetch", fetchMock);

@@ -4,7 +4,7 @@
 // providers and a server address in 065).
 //
 // Plain fetch, no SDK. Anthropic has its own API; OpenAI, Groq, NVIDIA
-// and a local Ollama server all speak the OpenAI chat-completions format,
+// Gemini and a local Ollama server all speak the OpenAI chat-completions format,
 // so they share one call with a different address. A timeout keeps a slow
 // provider from holding the webhook's `after()` work open; any failure
 // throws `AiProviderError`, which the runner turns into a handoff to
@@ -13,7 +13,7 @@
 
 import type { ChatTurn } from "./model";
 
-export const AI_PROVIDERS = ["anthropic", "openai", "groq", "nvidia", "ollama"] as const;
+export const AI_PROVIDERS = ["anthropic", "openai", "gemini", "groq", "nvidia", "ollama"] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
 interface ProviderInfo {
@@ -26,11 +26,22 @@ interface ProviderInfo {
   /** Whether to ask for a JSON object (`response_format`). */
   jsonMode: boolean;
   timeoutMs: number;
+  /** Chat-completions path under baseUrl; default "/v1/chat/completions". */
+  chatPath?: string;
 }
 
 export const PROVIDERS: Record<AiProvider, ProviderInfo> = {
   anthropic: { model: "claude-haiku-5-5", baseUrl: "https://api.anthropic.com", needsKey: true, jsonMode: false, timeoutMs: 20_000 },
   openai: { model: "gpt-4o-mini", baseUrl: "https://api.openai.com", needsKey: true, jsonMode: true, timeoutMs: 20_000 },
+  // Google's OpenAI-compatible endpoint (key from aistudio.google.com).
+  gemini: {
+    model: "gemini-2.5-flash",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    chatPath: "/chat/completions",
+    needsKey: true,
+    jsonMode: true,
+    timeoutMs: 30_000,
+  },
   groq: { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai", needsKey: true, jsonMode: true, timeoutMs: 20_000 },
   // Not every NVIDIA-hosted model accepts response_format; the prompt
   // already asks for JSON and parseModelReply hands off on anything else.
@@ -111,6 +122,11 @@ const MAX_RETRY_WAIT_MS = 60_000;
  * which has its own quota. Same family, same JSON-action behaviour.
  */
 export const RATE_LIMIT_FALLBACK: Partial<Record<AiProvider, Record<string, string>>> = {
+  // Gemini's free tier also counts requests per model per day.
+  gemini: {
+    "gemini-2.5-flash": "gemini-2.5-flash-lite",
+    "gemini-2.5-flash-lite": "gemini-2.5-flash",
+  },
   groq: {
     "openai/gpt-oss-120b": "openai/gpt-oss-20b",
     "openai/gpt-oss-20b": "openai/gpt-oss-120b",
@@ -205,7 +221,7 @@ export async function complete({
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     let activeModel = model;
     const once = async (jsonMode: boolean) => {
-      const res = await fetch(`${base}/v1/chat/completions`, {
+      const res = await fetch(`${base}${info.chatPath ?? "/v1/chat/completions"}`, {
         method: "POST",
         signal: AbortSignal.timeout(info.timeoutMs),
         headers,

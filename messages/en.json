@@ -2555,6 +2555,7 @@
       "providers": {
         "anthropic": "Anthropic (Claude)",
         "openai": "OpenAI",
+        "gemini": "Google Gemini",
         "groq": "Groq",
         "nvidia": "NVIDIA NIM",
         "ollama": "Ollama (local model)"
