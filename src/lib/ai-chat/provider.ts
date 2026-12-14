@@ -132,7 +132,13 @@ export function retryAfterMs(message: string, header: string | null): number | n
 function isToolUseFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const e = error as { code?: unknown; message?: unknown };
-  return e.code === "tool_use_failed" || (typeof e.message === "string" && /called a tool/i.test(e.message));
+  return (
+    e.code === "tool_use_failed" ||
+    e.code === "output_parse_failed" ||
+    // gpt-oss-20b: "Parsing failed. The model generated output that could
+    // not be parsed." — same recovery: use failed_generation, else ask again.
+    (typeof e.message === "string" && /called a tool|parsing failed|could not be parsed/i.test(e.message))
+  );
 }
 
 /**

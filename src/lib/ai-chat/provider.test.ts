@@ -195,4 +195,19 @@ describe("complete — refused native tool call", () => {
     expect(out).toBe('{"reply":"ok","handoff":false}');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+  it("asks again after 'Parsing failed' (gpt-oss-20b) instead of going silent", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { message: "Parsing failed. The model generated output that could not be parsed. Please adjust your prompt." } }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":"ok","handoff":false}' } }] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await complete({ provider: "groq", model: "m", apiKey: "k", system: "s", turns: [{ role: "user", content: "hi" }] });
+    expect(out).toBe('{"reply":"ok","handoff":false}');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });
