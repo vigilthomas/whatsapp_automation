@@ -846,6 +846,7 @@ async function processMessage(
       conversationId: conversation.id,
       contactId: contactRecord.id,
       text: contentText ?? message.text?.body ?? '',
+      metaMessageId: message.id,
     })
   }
 

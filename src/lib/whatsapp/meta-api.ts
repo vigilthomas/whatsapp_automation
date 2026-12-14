@@ -758,6 +758,40 @@ export async function sendReactionMessage(
   return { messageId: data.messages[0].id }
 }
 
+export interface SendTypingIndicatorArgs {
+  phoneNumberId: string
+  accessToken: string
+  /** The customer's inbound message (Meta wamid) being answered. */
+  messageId: string
+}
+
+/**
+ * Show "typing…" in the customer's chat while a reply is being written.
+ * Meta ties it to an inbound message: the call also marks that message
+ * as read (blue ticks), and WhatsApp hides the indicator when our next
+ * message arrives or after 25 seconds, whichever comes first.
+ * https://developers.facebook.com/docs/whatsapp/cloud-api/typing-indicators
+ */
+export async function sendTypingIndicator(args: SendTypingIndicatorArgs): Promise<void> {
+  const { phoneNumberId, accessToken, messageId } = args
+  const response = await fetch(`${META_API_BASE}/${phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      status: 'read',
+      message_id: messageId,
+      typing_indicator: { type: 'text' },
+    }),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+}
+
 // ============================================================
 // Interactive (button replies + list messages)
 // ============================================================

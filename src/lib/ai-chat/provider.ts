@@ -103,6 +103,21 @@ const MAX_RATE_RETRIES = 3;
 const MAX_RETRY_WAIT_MS = 60_000;
 
 /**
+ * Groq counts the per-day token cap (free tier: 200,000) per model, and a
+ * reply is two or three calls of ~4,500 tokens — so one model runs out
+ * after a few dozen customer messages, and every chat after that went
+ * unanswered until the window rolled over. When the configured model is
+ * rate limited for longer than we can wait, answer with its sibling,
+ * which has its own quota. Same family, same JSON-action behaviour.
+ */
+export const RATE_LIMIT_FALLBACK: Partial<Record<AiProvider, Record<string, string>>> = {
+  groq: {
+    "openai/gpt-oss-120b": "openai/gpt-oss-20b",
+    "openai/gpt-oss-20b": "openai/gpt-oss-120b",
+  },
+};
+
+/**
  * How long a 429 asks us to wait, in ms: the provider's "try again in
  * 1m2.5s" / "in 3.87s" wording, else a Retry-After header in seconds;
  * null when neither says.
@@ -182,6 +197,7 @@ export async function complete({
     if (!base) throw new AiProviderError(`${name}: the server address isn't valid`);
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    let activeModel = model;
     const once = async (jsonMode: boolean) => {
       const res = await fetch(`${base}/v1/chat/completions`, {
         method: "POST",
@@ -191,7 +207,7 @@ export async function complete({
         // address check never saw.
         redirect: "error",
         body: JSON.stringify({
-          model,
+          model: activeModel,
           max_tokens: MAX_TOKENS,
           ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
           messages: [{ role: "system", content: system }, ...turns],
@@ -215,6 +231,14 @@ export async function complete({
         const wait = retryAfterMs(msg, attempt.res.headers.get("retry-after"));
         if (wait === null || wait > MAX_RETRY_WAIT_MS) break;
         await new Promise((r) => setTimeout(r, wait + 250));
+        attempt = await once(jsonMode);
+      }
+      // Still limited (a per-day cap): switch to the sibling model for the
+      // rest of this call, once.
+      const fallback = RATE_LIMIT_FALLBACK[provider]?.[activeModel];
+      if (attempt.res.status === 429 && fallback && activeModel === model) {
+        console.warn(`[ai-chat] ${model} rate limited; answering with ${fallback}`);
+        activeModel = fallback;
         attempt = await once(jsonMode);
       }
       return attempt;

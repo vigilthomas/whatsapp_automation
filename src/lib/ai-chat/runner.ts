@@ -44,6 +44,7 @@
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { sendMessageToConversation } from "@/lib/whatsapp/send-message";
+import { sendTypingIndicator } from "@/lib/whatsapp/meta-api";
 import { fillTemplateParams, suggestTemplateValues } from "@/lib/whatsapp/template-autofill";
 import { loadAutofillContext } from "@/lib/whatsapp/template-autofill-server";
 import { templateVariables } from "@/lib/whatsapp/template-validators";
@@ -84,6 +85,8 @@ export interface AiInbound {
   contactId: string;
   /** Empty for media-only messages. */
   text: string;
+  /** Meta's id of the inbound message, for the "typing…" indicator. */
+  metaMessageId?: string;
 }
 
 type Db = ReturnType<typeof supabaseAdmin>;
@@ -371,7 +374,7 @@ function ownBookings(db: Db, accountId: string, contactId: string, deps: Pick<Ai
   };
 }
 
-async function run({ accountId, conversationId, contactId, text }: AiInbound) {
+async function run({ accountId, conversationId, contactId, text, metaMessageId }: AiInbound) {
   const db = supabaseAdmin();
   const none = { replied: false, handedOff: false };
 
@@ -414,38 +417,77 @@ async function run({ accountId, conversationId, contactId, text }: AiInbound) {
     }
   }
 
-  let decision;
+  // "typing…" while the model works, like a person writing back.
+  const stopTyping = metaMessageId ? await startTyping(db, accountId, metaMessageId) : () => {};
   try {
-    // "Start new" (migration 071): only what was said after it. Separate
-    // read so a database without the column keeps working as before.
-    const { data: reset } = await db
-      .from("conversations")
-      .select("ai_context_since")
-      .eq("id", conversationId)
-      .eq("account_id", accountId)
-      .maybeSingle();
-    const since = (reset?.ai_context_since as string | null | undefined) ?? null;
-    let history = db
-      .from("messages")
-      .select("sender_type, content_text, created_at")
-      .eq("conversation_id", conversationId);
-    if (since) history = history.gt("created_at", since);
-    const { data: recent } = await history.order("created_at", { ascending: false }).limit(20);
-    const turns = toTurns(((recent ?? []) as { sender_type: string; content_text: string | null }[]).reverse());
-    if (!turns.length) turns.push({ role: "user", content: text });
-    ({ decision } = await converse({
-      ask: askFor(assistant),
-      turns,
-      run: toolRunner(db, { accountId, conversationId, contactId, bookingConfig: assistant.bookingConfig, customerName: assistant.customerName }),
-    }));
-  } catch (err) {
-    console.error("[ai-chat] model call failed:", err);
-    return handoff("The assistant couldn't reach the AI provider.");
+    return await answer(assistant);
+  } finally {
+    stopTyping();
   }
 
-  if (decision.handoff) return handoff(decision.reason);
-  await sendAsBot(db, accountId, conversationId, decision.reply);
-  return { replied: true, handedOff: false };
+  async function answer(assistant: PreparedAssistant) {
+    let decision;
+    try {
+      // "Start new" (migration 071): only what was said after it. Separate
+      // read so a database without the column keeps working as before.
+      const { data: reset } = await db
+        .from("conversations")
+        .select("ai_context_since")
+        .eq("id", conversationId)
+        .eq("account_id", accountId)
+        .maybeSingle();
+      const since = (reset?.ai_context_since as string | null | undefined) ?? null;
+      let history = db
+        .from("messages")
+        .select("sender_type, content_text, created_at")
+        .eq("conversation_id", conversationId);
+      if (since) history = history.gt("created_at", since);
+      const { data: recent } = await history.order("created_at", { ascending: false }).limit(20);
+      const turns = toTurns(((recent ?? []) as { sender_type: string; content_text: string | null }[]).reverse());
+      if (!turns.length) turns.push({ role: "user", content: text });
+      ({ decision } = await converse({
+        ask: askFor(assistant),
+        turns,
+        run: toolRunner(db, { accountId, conversationId, contactId, bookingConfig: assistant.bookingConfig, customerName: assistant.customerName }),
+      }));
+    } catch (err) {
+      console.error("[ai-chat] model call failed:", err);
+      return handoff("The assistant couldn't reach the AI provider.");
+    }
+
+    if (decision.handoff) return handoff(decision.reason);
+    await sendAsBot(db, accountId, conversationId, decision.reply);
+    return { replied: true, handedOff: false };
+  }
+}
+
+/** WhatsApp hides "typing…" after 25 seconds; a slow model turn renews it before then. */
+const TYPING_RENEW_MS = 20_000;
+
+/**
+ * Show "typing…" on the customer's message now and keep it up until the
+ * returned stop function is called. Best effort: no WhatsApp config, a
+ * Meta error or a network failure only means no indicator — the reply
+ * itself never waits on or fails because of it. Scoped by account_id.
+ */
+async function startTyping(db: Db, accountId: string, messageId: string): Promise<() => void> {
+  try {
+    const { data: config } = await db
+      .from("whatsapp_config")
+      .select("phone_number_id, access_token")
+      .eq("account_id", accountId)
+      .maybeSingle();
+    if (!config?.phone_number_id || !config.access_token) return () => {};
+    const args = { phoneNumberId: config.phone_number_id as string, accessToken: decrypt(config.access_token as string), messageId };
+    const show = () =>
+      sendTypingIndicator(args).catch((err) => console.warn("[ai-chat] typing indicator failed:", err instanceof Error ? err.message : err));
+    await show();
+    const timer = setInterval(show, TYPING_RENEW_MS);
+    return () => clearInterval(timer);
+  } catch (err) {
+    console.warn("[ai-chat] typing indicator skipped:", err instanceof Error ? err.message : err);
+    return () => {};
+  }
 }
 
 /**

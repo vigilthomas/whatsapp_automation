@@ -54,6 +54,31 @@ describe("complete (OpenAI-compatible providers)", () => {
     expect(long).toHaveBeenCalledTimes(1);
   });
 
+  it("answers with the sibling gpt-oss model when Groq's daily cap blocks the configured one", async () => {
+    const daily = () =>
+      new Response(JSON.stringify({ error: { message: "tokens per day (TPD): Limit 200000. Please try again in 18m53.5s." } }), { status: 429 });
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) =>
+      JSON.parse(init.body as string).model === "openai/gpt-oss-20b"
+        ? new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":"hi"}' } }] }), { status: 200 })
+        : daily(),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await complete({ provider: "groq", model: "openai/gpt-oss-120b", apiKey: "k", system: "s", turns: [{ role: "user", content: "q" }] });
+    expect(out).toBe('{"reply":"hi"}');
+    expect(fetchMock.mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string).model)).toEqual([
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
+    ]);
+
+    // Both out of quota → one try each, then the error (no loop between them).
+    const both = vi.fn(async () => daily());
+    vi.stubGlobal("fetch", both);
+    await expect(
+      complete({ provider: "groq", model: "openai/gpt-oss-120b", apiKey: "k", system: "s", turns: [{ role: "user", content: "q" }] }),
+    ).rejects.toThrow(/429/);
+    expect(both).toHaveBeenCalledTimes(2);
+  });
+
   const ok = (content: string) =>
     vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 }));
 
