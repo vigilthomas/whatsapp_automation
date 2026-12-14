@@ -32,7 +32,7 @@
 import { doctorsFor, slotsByDay, withService, type BookDoctor, type BookingDeps, type BookingState } from "@/lib/booking/engine";
 import { hhmm } from "@/lib/booking/schedule";
 import { minutesOf } from "@/lib/booking/settings";
-import { candidateDays, dayLabel, timeLabel, zonedInstant, type Busy, type Slot } from "@/lib/booking/slots";
+import { addDays, candidateDays, localDay, timeLabel, weekdayOf, zonedInstant, type Busy, type Slot } from "@/lib/booking/slots";
 
 export const TOOL_NAMES = ["find_times", "book", "my_appointments", "confirm", "cancel", "reschedule"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -52,6 +52,12 @@ export interface ToolCall {
   appointment: string;
   /** find_times: "HH:MM" — list times from this time of day on ("" = from opening). */
   after: string;
+  /**
+   * find_times: "HH:MM" — the exact time the customer asked for. The result
+   * then says whether that time is free and lists the free times nearest
+   * to it, so "is 12:50 free?" is answered by the engine, never guessed.
+   */
+  time?: string;
 }
 
 /** One of the sender's own appointments, as the loader returns it. */
@@ -88,16 +94,54 @@ const ACTIVE = new Set(["scheduled", "confirmed"]);
 /** What the model gets back, as JSON. */
 export type ToolResult = { ok: true; [key: string]: unknown } | { ok: false; error: string; [key: string]: unknown };
 
-/** Times listed per day; enough to choose from without flooding the prompt (and a small model's token budget). */
-const MAX_TIMES_PER_DAY = 8;
+/** Times offered per day: enough to choose from, short enough to read on a phone (and cheap in tokens). */
+const MAX_TIMES_PER_DAY = 5;
 const HHMM = /^\d{2}:\d{2}$/;
 const padTime = (t: string) => (/^\d:\d{2}$/.test(t.trim()) ? `0${t.trim()}` : t.trim());
 const padStart = (s: string) => s.trim().replace(/^(\d{4}-\d{2}-\d{2})[ T](\d:\d{2})$/, "$1 0$2");
 /** Days returned when the customer didn't name one. */
 const DAYS_WHEN_UNSPECIFIED = 3;
+/** Times offered around a time the customer asked for. */
+const NEAREST_TIMES = 5;
+/** Other days offered when the day asked for can't be booked (or is full). */
+const ALTERNATIVE_DAYS = 2;
 const ANY = /^(any|anyone|any stylist|any doctor|no preference|)$/i;
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+
+/**
+ * A calendar day written out for the customer, in full: "Tuesday, 15
+ * December" — never the raw "2026-12-15" (the model once sent
+ * "12 ഡിസെം 2026‑12‑12"). Formatted at noon in the business's zone so the
+ * day can't slip across midnight.
+ */
+export function dayLabel(day: string, timeZone: string): string {
+  const noon = zonedInstant(day, 12 * 60, timeZone);
+  const f = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).formatToParts(noon);
+  const part = (t: string) => f.find((p) => p.type === t)?.value ?? "";
+  return `${part("weekday")}, ${part("day")} ${part("month")}`;
+}
+
+/** The same day in Malayalam ("ഡിസംബർ 15, ചൊവ്വാഴ്ച"), so the model copies it instead of translating. */
+export function dayLabelMl(day: string, timeZone: string): string {
+  const noon = zonedInstant(day, 12 * 60, timeZone);
+  return new Intl.DateTimeFormat("ml-IN", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(noon);
+}
+
+/** Both labels, as every day in an action result carries them. */
+const labels = (day: string, timeZone: string) => ({ label: dayLabel(day, timeZone), label_ml: dayLabelMl(day, timeZone) });
+/** The same, for a booked / moved / listed appointment's `date`. */
+const dateOf = (day: string, deps: BookingDeps) => ({
+  date: dayLabel(day, deps.config.timezone),
+  date_ml: dayLabelMl(day, deps.config.timezone),
+});
+
+/** A name without bracketed parts (nested ones too): "Dr. X (Demo) (Aluva (Demo))" → "dr. x". */
+function coreName(s: string): string {
+  let out = s;
+  for (let i = 0; i < 3 && /\([^()]*\)/.test(out); i++) out = out.replace(/\([^()]*\)/g, " ");
+  return norm(out.replace(/[()]/g, " "));
+}
 
 /** Exact name first, then a unique partial match ("anjali" → "Anjali Menon"). */
 export function matchByName<T extends { name: string }>(items: readonly T[], wanted: string): T | undefined {
@@ -110,7 +154,14 @@ export function matchByName<T extends { name: string }>(items: readonly T[], wan
   // The model sometimes adds to a listed name ("Dr. X (Demo) (Aluva)"): when
   // every candidate is a listed name inside what it wrote, the longest is meant.
   const inside = partial.filter((i) => w.includes(norm(i.name)));
-  if (inside.length !== partial.length || inside.length === 0) return undefined;
+  if (inside.length !== partial.length || inside.length === 0) {
+    // Last try: the names without anything in brackets. The model wrote
+    // "Dr. Sana Rahman (Thrissur (Demo))" for "Dr. Sana Rahman (Demo)" —
+    // the branch added, "(Demo)" lost — and the booking failed at "yes".
+    const core = coreName(wanted);
+    const same = core ? items.filter((i) => coreName(i.name) === core) : [];
+    return same.length === 1 ? same[0] : undefined;
+  }
   const longest = inside.reduce((a, b) => (norm(b.name).length > norm(a.name).length ? b : a));
   return inside.filter((i) => norm(i.name).length === norm(longest.name).length).length === 1 ? longest : undefined;
 }
@@ -158,6 +209,30 @@ function timeOption(slot: Slot, day: string, deps: BookingDeps) {
   return { time: localTime(slot, day, deps), label: timeLabel(slot.start, deps.config.timezone), stylist: stylistName(slot.doctorId, deps) };
 }
 
+/** "a, b, c or d" — English; Malayalam lists with commas only. */
+const joinEn = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}` : (xs[0] ?? ""));
+
+/**
+ * One day's offer, ready to send: `line` / `line_ml` is the WhatsApp
+ * bullet the customer sees ("• Tuesday, 15 December: 11:30 am, 12:00 pm
+ * or 12:30 pm") — written here, not by the model, so every list looks the
+ * same, is in time order, and never shows a raw date. `times` are the
+ * same times as "HH:MM" for book / reschedule, in the same order, with
+ * the stylist once when it is the same for all (else per time).
+ */
+function dayOffer(day: string, slots: readonly Slot[], deps: BookingDeps) {
+  const tz = deps.config.timezone;
+  const opts = slots.map((s) => timeOption(s, day, deps));
+  const names = [...new Set(opts.map((o) => o.stylist))];
+  return {
+    date: day,
+    line: `• ${dayLabel(day, tz)}: ${joinEn(opts.map((o) => o.label))}`,
+    line_ml: `• ${dayLabelMl(day, tz)}: ${opts.map((o) => o.label).join(", ")}`,
+    times: opts.map((o) => o.time),
+    ...(names.length === 1 ? { stylist: names[0] } : { stylists: Object.fromEntries(opts.map((o) => [o.time, o.stylist])) }),
+  };
+}
+
 function stylistName(id: string | null, deps: BookingDeps): string | null {
   return id ? (deps.doctors.find((d) => d.id === id)?.name ?? null) : null;
 }
@@ -168,50 +243,125 @@ function without(deps: BookingDeps, appointmentId: string): BookingDeps {
   return { ...deps, busy: async (from, to) => (await deps.busy(from, to)).filter((b: Busy) => b.id !== appointmentId) };
 }
 
+/** Slots in time order, one per time (with "any", the first free stylist — the one bookTime picks too). */
+function inOrder(slots: readonly Slot[]): Slot[] {
+  const seen = new Set<number>();
+  return [...slots]
+    .sort((a, b) => a.start.getTime() - b.start.getTime())
+    .filter((s) => {
+      const t = s.start.getTime();
+      if (seen.has(t)) return false;
+      seen.add(t);
+      return true;
+    });
+}
+
+/** The NEAREST_TIMES free slots closest to "HH:MM", back in time order. */
+function nearest(slots: readonly Slot[], day: string, hhmmWanted: string, deps: BookingDeps): Slot[] {
+  const target = minutesOf(hhmmWanted);
+  const away = (s: Slot) => Math.abs(minutesOf(localTime(s, day, deps)) - target);
+  return [...slots]
+    .sort((a, b) => away(a) - away(b))
+    .slice(0, NEAREST_TIMES)
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+}
+
+/** Whole days from `a` to `b` ("YYYY-MM-DD"). */
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+
+/** Why a day the customer asked for can't be booked, in words the model can pass on. */
+function whyNotOpen(day: string, deps: BookingDeps): string {
+  const tz = deps.config.timezone;
+  const today = localDay(deps.now, tz);
+  const last = addDays(today, deps.config.daysAhead - 1);
+  const label = dayLabel(day, tz);
+  if (day < today) return `${label} has already passed.`;
+  if (day > last) return `${label} is too far ahead: bookings can only be made up to ${dayLabel(last, tz)} (${deps.config.daysAhead} days ahead).`;
+  const weekday = label.split(",")[0];
+  if (!deps.config.hours[weekdayOf(day)].open) return `${label} is a ${weekday}, and we are closed on ${weekday}s.`;
+  return `We are closed on ${label} (holiday).`;
+}
+
 export async function findTimes(deps: BookingDeps, call: ToolCall): Promise<ToolResult> {
   // While rescheduling, the booking being moved doesn't block its own new time.
   const own = (deps as AiDeps).own;
   const moving = call.appointment && own ? findOwn(await own.list(), call.appointment) : null;
   deps = without(deps, moving?.id ?? "");
+  // Moving keeps the same stylist unless the customer names another: with
+  // "any", the model once moved a patient to a different doctor unasked.
+  if (moving?.doctor_id && ANY.test(call.stylist.trim())) {
+    const current = stylistName(moving.doctor_id, deps);
+    if (current) call = { ...call, stylist: current };
+  }
   const r = resolve(deps, call);
   if (isResult(r)) return r;
+  const tz = deps.config.timezone;
   const open = candidateDays(deps.config, deps.now);
   if (open.length === 0) return { ok: false, error: "There are no open days to book in the booking window." };
+  if (call.date && !/^\d{4}-\d{2}-\d{2}$/.test(call.date)) return { ok: false, error: 'date must be "YYYY-MM-DD".' };
 
-  let days: string[];
-  if (call.date) {
-    if (!open.includes(call.date)) {
-      return { ok: false, error: `${call.date} is closed or outside the booking window.`, openDays: open.slice(0, 7) };
-    }
-    days = [call.date];
-  } else {
-    days = open;
-  }
-
-  const byDay = await slotsByDay(r.state, deps, days);
-  const out: { date: string; label: string; times: { time: string; stylist: string | null }[] }[] = [];
+  const at = padTime(call.time ?? "");
+  const wanted = HHMM.test(at) ? at : "";
   const after = padTime(call.after);
-  for (const day of days) {
-    const from = HHMM.test(after) ? after : "";
-    const slots = (byDay.get(day) ?? []).filter((s) => !from || localTime(s, day, deps) >= from);
-    if (slots.length === 0) continue;
-    out.push({
-      date: day,
-      label: dayLabel(day, deps.config.timezone),
-      times: slots.slice(0, MAX_TIMES_PER_DAY).map((s) => timeOption(s, day, deps)),
-    });
-    if (!call.date && out.length >= DAYS_WHEN_UNSPECIFIED) break;
+  const from = HHMM.test(after) ? after : "";
+  const byDay = await slotsByDay(r.state, deps, open);
+
+  // One day's offer: the times nearest the one asked for (in time order),
+  // else the first times from `after` on (else from opening).
+  const offer = (day: string) => {
+    const all = inOrder(byDay.get(day) ?? []);
+    let picked: Slot[];
+    if (wanted) {
+      picked = nearest(all, day, wanted, deps);
+    } else {
+      picked = all.filter((s) => !from || localTime(s, day, deps) >= from).slice(0, MAX_TIMES_PER_DAY);
+    }
+    return dayOffer(day, picked, deps);
+  };
+  const withTimes = (days: string[], max: number) => days.map(offer).filter((d) => d.times.length > 0).slice(0, max);
+  // Other open days, nearest to `day` first, then back in calendar order.
+  const nearestTo = (day: string) =>
+    withTimes(
+      open.filter((d) => d !== day).sort((a, b) => Math.abs(daysBetween(day, a)) - Math.abs(daysBetween(day, b)) || a.localeCompare(b)),
+      ALTERNATIVE_DAYS,
+    ).sort((a, b) => a.date.localeCompare(b.date));
+  const base = { service: r.state.serviceName, stylist: r.stylist?.name ?? "any" };
+
+  if (!call.date) {
+    const days = withTimes(open, DAYS_WHEN_UNSPECIFIED);
+    if (days.length === 0) return { ok: false, error: "No free times in the booking window." };
+    return { ok: true, ...base, days };
   }
-  if (out.length === 0) {
+
+  const requestedDay = { date: call.date, ...labels(call.date, tz) };
+  if (!open.includes(call.date)) {
     return {
       ok: false,
-      error: call.date
-        ? `No free times on ${call.date}${HHMM.test(after) ? ` from ${after}` : ""}.`
-        : "No free times in the booking window.",
-      openDays: call.date ? open.filter((d) => d !== call.date).slice(0, 7) : [],
+      error: whyNotOpen(call.date, deps) + " Tell them why in one short line and offer the times in days instead.",
+      requestedDay,
+      ...base,
+      days: nearestTo(call.date),
     };
   }
-  return { ok: true, service: r.state.serviceName, stylist: r.stylist?.name ?? "any", days: out };
+
+  const day = offer(call.date);
+  if (day.times.length === 0) {
+    return {
+      ok: false,
+      error: `No free times on ${requestedDay.label}${from && !wanted ? ` from ${timeLabel(zonedInstant(call.date, minutesOf(from), tz), tz)}` : ""}. Offer the times in days instead.`,
+      requestedDay,
+      ...base,
+      days: nearestTo(call.date),
+    };
+  }
+  const askedTime = wanted
+    ? {
+        time: wanted,
+        label: timeLabel(zonedInstant(call.date, minutesOf(wanted), tz), tz),
+        free: day.times.includes(wanted),
+      }
+    : undefined;
+  return { ok: true, ...base, ...(askedTime ? { askedTime } : {}), days: [day] };
 }
 
 const START = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})$/;
@@ -223,17 +373,33 @@ export async function bookTime(deps: BookingDeps, call: ToolCall): Promise<ToolR
   if (!m) return { ok: false, error: 'start must be "YYYY-MM-DD HH:MM" from a find_times result.' };
   const [, day, time] = m;
   if (!candidateDays(deps.config, deps.now).includes(day)) {
-    return { ok: false, error: `${day} is closed or outside the booking window.` };
+    return { ok: false, error: whyNotOpen(day, deps) };
+  }
+  // Never the same booking twice (a "no" to "anything else?" once booked
+  // it again): the customer already has this service at this time.
+  const own = (deps as AiDeps).own;
+  if (own) {
+    const at = zonedInstant(day, minutesOf(time), deps.config.timezone).getTime();
+    const dup = (await own.list()).find(
+      (a) => isUpcoming(a, deps.now) && Date.parse(a.starts_at) === at && norm(a.service ?? "") === norm(r.state.serviceName ?? ""),
+    );
+    if (dup) {
+      return {
+        ok: false,
+        alreadyBooked: describeOwn(dup, deps),
+        error: "They already have exactly this appointment. Do not book it again; tell them it is already booked and answer their last message.",
+      };
+    }
   }
 
-  const slots = (await slotsByDay(r.state, deps, [day])).get(day) ?? [];
+  const slots = inOrder((await slotsByDay(r.state, deps, [day])).get(day) ?? []);
   const wanted = zonedInstant(day, minutesOf(time), deps.config.timezone).getTime();
   const slot = slots.find((s) => s.start.getTime() === wanted);
   if (!slot) {
     return {
       ok: false,
-      error: `${day} ${time} is not free. Offer one of these instead.`,
-      freeTimes: slots.slice(0, MAX_TIMES_PER_DAY).map((s) => timeOption(s, day, deps)),
+      error: `${dayLabel(day, deps.config.timezone)} ${timeLabel(zonedInstant(day, minutesOf(time), deps.config.timezone), deps.config.timezone)} is not free. Offer these times instead.`,
+      days: slots.length ? [dayOffer(day, nearest(slots, day, time, deps), deps)] : [],
     };
   }
 
@@ -253,8 +419,9 @@ export async function bookTime(deps: BookingDeps, call: ToolCall): Promise<ToolR
     booked: {
       service: r.state.serviceName,
       stylist: stylist?.name ?? null,
-      date: dayLabel(day, deps.config.timezone),
+      ...dateOf(day, deps),
       time: timeLabel(slot.start, deps.config.timezone),
+      start: `${day} ${time}`,
     },
   };
 }
@@ -269,7 +436,7 @@ function describeOwn(a: OwnAppointment, deps: BookingDeps) {
     id: codeOf(a.id),
     service: a.service,
     stylist: stylistName(a.doctor_id, deps),
-    date: dayLabel(day, deps.config.timezone),
+    ...dateOf(day, deps),
     time: timeLabel(start, deps.config.timezone),
     status: a.status,
   };
@@ -329,7 +496,7 @@ export async function confirmAppointment(deps: AiDeps, call: ToolCall): Promise<
   if (!a || !deps.own) return { ok: false, error: NOT_YOURS };
   const d = describeOwn(a, deps);
   if (a.status === "confirmed") {
-    return { ok: true, alreadyConfirmed: true, confirmed: { service: d.service, stylist: d.stylist, date: d.date, time: d.time } };
+    return { ok: true, alreadyConfirmed: true, confirmed: { service: d.service, stylist: d.stylist, date: d.date, date_ml: d.date_ml, time: d.time } };
   }
   if (!deps.own.confirm) return { ok: false, error: "Confirming isn't available right now." };
   const res = await deps.own.confirm(a.id);
@@ -337,7 +504,7 @@ export async function confirmAppointment(deps: AiDeps, call: ToolCall): Promise<
   return {
     ok: true,
     ...(res === "already" ? { alreadyConfirmed: true } : {}),
-    confirmed: { service: d.service, stylist: d.stylist, date: d.date, time: d.time },
+    confirmed: { service: d.service, stylist: d.stylist, date: d.date, date_ml: d.date_ml, time: d.time },
   };
 }
 
@@ -346,7 +513,7 @@ export async function cancelAppointment(deps: AiDeps, call: ToolCall): Promise<T
   if (!a || !deps.own) return { ok: false, error: NOT_YOURS };
   if ((await deps.own.cancel(a.id)) !== "ok") return { ok: false, error: CHANGED };
   const d = describeOwn(a, deps);
-  return { ok: true, cancelled: { service: d.service, stylist: d.stylist, date: d.date, time: d.time } };
+  return { ok: true, cancelled: { service: d.service, stylist: d.stylist, date: d.date, date_ml: d.date_ml, time: d.time } };
 }
 
 export async function rescheduleAppointment(deps: AiDeps, call: ToolCall): Promise<ToolResult> {
@@ -372,16 +539,16 @@ export async function rescheduleAppointment(deps: AiDeps, call: ToolCall): Promi
   if (!m) return { ok: false, error: 'start must be "YYYY-MM-DD HH:MM" from a find_times result.' };
   const [, day, time] = m;
   if (!candidateDays(deps.config, deps.now).includes(day)) {
-    return { ok: false, error: `${day} is closed or outside the booking window.` };
+    return { ok: false, error: whyNotOpen(day, deps) };
   }
-  const slots = (await slotsByDay(r.state, free, [day])).get(day) ?? [];
+  const slots = inOrder((await slotsByDay(r.state, free, [day])).get(day) ?? []);
   const wanted = zonedInstant(day, minutesOf(time), deps.config.timezone).getTime();
   const slot = slots.find((s) => s.start.getTime() === wanted);
   if (!slot) {
     return {
       ok: false,
-      error: `${day} ${time} is not free. Offer one of these instead.`,
-      freeTimes: slots.slice(0, MAX_TIMES_PER_DAY).map((s) => timeOption(s, day, deps)),
+      error: `${dayLabel(day, deps.config.timezone)} ${timeLabel(zonedInstant(day, minutesOf(time), deps.config.timezone), deps.config.timezone)} is not free. Offer these times instead.`,
+      days: slots.length ? [dayOffer(day, nearest(slots, day, time, deps), deps)] : [],
     };
   }
   const stylist = slot.doctorId ? deps.doctors.find((d) => d.id === slot.doctorId) : undefined;
@@ -400,9 +567,9 @@ export async function rescheduleAppointment(deps: AiDeps, call: ToolCall): Promi
     moved: {
       service: a.service,
       stylist: stylist?.name ?? null,
-      date: dayLabel(day, deps.config.timezone),
+      ...dateOf(day, deps),
       time: timeLabel(slot.start, deps.config.timezone),
-      was: { date: was.date, time: was.time },
+      was: { date: was.date, date_ml: was.date_ml, time: was.time },
     },
   };
 }

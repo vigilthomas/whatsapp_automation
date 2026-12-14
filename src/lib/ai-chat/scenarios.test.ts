@@ -379,15 +379,15 @@ describe("AI chat assistant — all-info vs few-info booking messages", () => {
     // Turn 1: checks availability with partial doctor name ("Dr. Rohan Mathew" -> "Dr. Rohan Mathew (Demo)")
     const t1 = await converse({
       ask: scriptedModel([
-        '{"action":"find_times","service":"Consultation","stylist":"Dr. Rohan Mathew","date":"2026-12-21","after":"12:10"}',
+        '{"action":"find_times","service":"Consultation","stylist":"Dr. Rohan Mathew","date":"2026-12-21","time":"12:50"}',
         '{"reply":"Yes, 12:50 pm on Mon 21 Dec with Dr. Rohan Mathew (Demo) is available for Consultation. Shall I book it for Vigil Thomas?","handoff":false}',
       ]),
       turns: [{ role: "user", content: msg }],
       run,
     });
     expect(t1.decision.handoff).toBe(false);
-    expect(t1.steps[0].result).toMatchObject({ ok: true, stylist: "Dr. Rohan Mathew (Demo)" });
-    const times = (t1.steps[0].result as unknown as { days: { times: { time: string }[] }[] }).days[0].times.map((x) => x.time);
+    expect(t1.steps[0].result).toMatchObject({ ok: true, stylist: "Dr. Rohan Mathew (Demo)", askedTime: { time: "12:50", free: true } });
+    const times = (t1.steps[0].result as unknown as { days: { times: string[] }[] }).days[0].times;
     expect(times).toContain("12:50");
     expect(ownList).toHaveLength(0); // not booked until confirmed
 
@@ -432,7 +432,7 @@ describe("AI chat assistant — all-info vs few-info booking messages", () => {
       run,
     });
     expect(t1.decision.handoff).toBe(false);
-    const times = (t1.steps[0].result as unknown as { days: { times: { time: string }[] }[] }).days[0].times.map((x) => x.time);
+    const times = (t1.steps[0].result as unknown as { days: { times: string[] }[] }).days[0].times;
     expect(times).not.toContain("12:50");
     expect(times).toContain("12:30");
     expect(ownList).toHaveLength(0);

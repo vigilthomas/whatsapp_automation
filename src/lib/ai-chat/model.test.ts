@@ -113,7 +113,7 @@ describe("buildSystemPrompt", () => {
     expect(withBooking).toContain('"action": "find_times"');
     expect(withBooking).toContain('"action": "book"');
     expect(withBooking).toContain("Today is 2025-11-24");
-    expect(withBooking).toContain("Their saved name is Meera");
+    expect(withBooking).toContain("Saved name: Meera");
     expect(withBooking).not.toContain('send the word "book"');
     // Own appointments: look up, cancel, move — never anyone else's.
     expect(withBooking).toContain('"action": "my_appointments"');
@@ -122,6 +122,34 @@ describe("buildSystemPrompt", () => {
     expect(withBooking).toContain("only this WhatsApp number");
     expect(withBooking).toContain("no_show");
     expect(withBooking).not.toContain("To cancel or move an existing booking, hand the chat to staff");
+  });
+
+  it("writes the calendar and the customer's live upcoming appointments", () => {
+    const prompt = buildSystemPrompt({
+      clinicName: "X",
+      clinic: DEFAULT_CLINIC_SETTINGS,
+      services: [{ name: "Consultation", minutes: 20 }],
+      doctors: [],
+      today: "today",
+      booking: {
+        todayIso: "2026-12-14",
+        timezone: "Asia/Kolkata",
+        daysAhead: 14,
+        customerName: null,
+        calendar: [
+          { date: "2026-12-14", weekday: "Monday", open: false },
+          { date: "2026-12-15", weekday: "Tuesday", open: true },
+        ],
+        upcoming: ["[id 3f2c2001] Consultation — Dr. Rohan Mathew — Tuesday, 15 December at 12:30 pm — scheduled"],
+        defaultService: "Consultation",
+      },
+    });
+    expect(prompt).toContain("2026-12-14 Monday (today) — closed");
+    expect(prompt).toContain("2026-12-15 Tuesday\n");
+    expect(prompt).toContain("[id 3f2c2001] Consultation — Dr. Rohan Mathew — Tuesday, 15 December at 12:30 pm — scheduled");
+    expect(prompt).toContain('No service named → "Consultation"');
+    // Never a canned holding message; a handover sends nothing.
+    expect(prompt).not.toContain("member of our team");
   });
 
   it("names the languages, scripts, and reminder/confirm actions", () => {

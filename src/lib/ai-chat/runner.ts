@@ -32,9 +32,11 @@
 // account_id AND contact_id again in the update.
 //
 // If it can't answer, or anything fails, the chat is flagged for staff:
-// assigned to the handoff agent, the agent notified, and the customer
-// sent DEFAULT_HANDOFF_REPLY. Mode is never switched automatically —
-// only a person can switch between Bot and Human in the inbox.
+// assigned to the handoff agent and the agent notified. Nothing is sent
+// to the customer (no "a member of our team will reply" holding message),
+// and the mode is never switched automatically — only a person can
+// switch between Bot and Human in the inbox, so the AI answers the
+// customer's next message as usual.
 //
 // Never throws.
 // ============================================================
@@ -50,18 +52,31 @@ import { parseClinicSettings } from "@/lib/clinic/settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
 import { RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, toTurns, type ChatTurn } from "./model";
 import { PROVIDERS, complete, isAiProvider, type AiProvider } from "./provider";
-import { runTool, type AiDeps, type CustomerBookings, type OwnAppointment, type ToolCall, type ToolResult } from "./booking";
+import {
+  dayLabel,
+  dayLabelMl,
+  runTool,
+  type AiDeps,
+  type CustomerBookings,
+  type OwnAppointment,
+  type ToolCall,
+  type ToolResult,
+} from "./booking";
 import { converse } from "./conversation";
 import { loadDeps } from "@/lib/booking/runner";
 import { parseBookingConfig, type BookingConfig } from "@/lib/booking/settings";
 import { withClinic } from "@/lib/booking/clinic";
-import { addDays, isFree, localDay } from "@/lib/booking/slots";
+import { addDays, candidateDays, isFree, localDay, timeLabel, zonedInstant } from "@/lib/booking/slots";
 import type { ClinicSettings } from "@/lib/clinic/settings";
 
 /** A chat quiet this long starts a new sitting: the per-chat reply cap counts again. */
 export const SESSION_GAP_HOURS = 12;
 /** How far back "my appointments" looks (missed and attended ones included). */
 const OWN_HISTORY_DAYS = 30;
+/** Days of the booking window written into the prompt's calendar. */
+const MAX_CALENDAR_DAYS = 31;
+/** Upcoming appointments written into the prompt. */
+const MAX_UPCOMING = 10;
 
 export interface AiInbound {
   accountId: string;
@@ -114,10 +129,22 @@ export async function prepareAssistant(db: Db, accountId: string, contactId: str
   const facts = await clinicFacts(db, accountId, cfg.system_prompt as string | null);
   const bookingConfig = await aiBookingConfig(db, accountId, facts.clinic);
   let customerName: string | null = null;
+  let upcoming: string[] = [];
   if (contactId) {
     const { data: contact } = await db.from("contacts").select("name").eq("id", contactId).eq("account_id", accountId).maybeSingle();
     customerName = (contact?.name as string | null)?.trim() || null;
+    upcoming = await upcomingLines(db, accountId, contactId, bookingConfig.timezone);
   }
+  const now = new Date();
+  const todayIso = localDay(now, bookingConfig.timezone);
+  const openDays = new Set(candidateDays(bookingConfig, now));
+  const calendar = Array.from({ length: Math.min(bookingConfig.daysAhead, MAX_CALENDAR_DAYS) }, (_, i) => {
+    const date = addDays(todayIso, i);
+    return { date, weekday: dayLabel(date, bookingConfig.timezone).split(",")[0], open: openDays.has(date) };
+  });
+  // The booking settings' default service, when it is one of the listed services.
+  const defaultService =
+    facts.services.find((s) => s.name.trim().toLowerCase() === bookingConfig.defaultService.trim().toLowerCase())?.name ?? null;
   const system = buildSystemPrompt({
     ...facts,
     // "Today" in the business's own zone: the server runs in UTC, and in
@@ -130,10 +157,13 @@ export async function prepareAssistant(db: Db, accountId: string, contactId: str
       timeZone: bookingConfig.timezone,
     }).format(new Date()),
     booking: {
-      todayIso: localDay(new Date(), bookingConfig.timezone),
+      todayIso,
       timezone: bookingConfig.timezone,
       daysAhead: bookingConfig.daysAhead,
       customerName,
+      calendar,
+      upcoming,
+      defaultService,
     },
   });
   return {
@@ -203,9 +233,21 @@ export function toolRunner(
       }
       if (conversationId) {
         const booked = (result as { booked?: { service?: string | null; stylist?: string | null; date?: string; time?: string } }).booked;
-        await sendAppointmentConfirmedTemplate(db, accountId, conversationId, contactId, call.start, booked).catch((err) =>
-          console.error("[ai-chat] confirmation template failed:", err),
-        );
+        // Tell the model whether the details already went out, so its own
+        // reply is one short line rather than the same details again.
+        const confirmationSent = await sendAppointmentConfirmedTemplate(
+          db,
+          accountId,
+          conversationId,
+          contactId,
+          call.start,
+          bookingConfig.timezone,
+          booked,
+        ).catch((err) => {
+          console.error("[ai-chat] confirmation template failed:", err);
+          return false;
+        });
+        return { ...result, confirmationSent };
       }
     }
     return result;
@@ -213,6 +255,39 @@ export function toolRunner(
 }
 
 const emptyBookings: CustomerBookings = { list: async () => [], cancel: async () => "gone", move: async () => "gone" };
+
+/**
+ * The contact's upcoming appointments as prompt lines, e.g.
+ * "[id 3f2c2001] Consultation — Dr. Rohan Mathew (Thrissur) — Saturday,
+ * 12 December (ഡിസംബർ 12, ശനിയാഴ്ച) at 12:25 pm — scheduled". The id is
+ * the same 8-character code my_appointments gives (booking.ts), so
+ * cancel / reschedule / confirm resolve it against this contact only.
+ * Filtered by account AND contact (service-role client). Empty on error.
+ */
+async function upcomingLines(db: Db, accountId: string, contactId: string, timeZone: string): Promise<string[]> {
+  const { data, error } = await db
+    .from("appointments")
+    .select("id, service, starts_at, status, doctor:doctors(name, branch:branches(name))")
+    .eq("account_id", accountId)
+    .eq("contact_id", contactId)
+    .in("status", ["scheduled", "confirmed"])
+    .gt("starts_at", new Date().toISOString())
+    .order("starts_at", { ascending: true })
+    .limit(MAX_UPCOMING);
+  if (error || !data) return [];
+  type One<T> = T | T[] | null;
+  const first = <T,>(v: One<T>) => (Array.isArray(v) ? (v[0] ?? null) : v);
+  return (data as { id: string; service: string | null; starts_at: string; status: string; doctor: One<{ name: string; branch: One<{ name: string }> }> }[]).map(
+    (a) => {
+      const start = new Date(a.starts_at);
+      const day = localDay(start, timeZone);
+      const doctor = first(a.doctor);
+      const branch = first(doctor?.branch ?? null)?.name;
+      const who = doctor ? ` — ${doctor.name}${branch ? ` (${branch})` : ""}` : "";
+      return `[id ${a.id.slice(0, 8)}] ${a.service ?? "Appointment"}${who} — ${dayLabel(day, timeZone)} (${dayLabelMl(day, timeZone)}) at ${timeLabel(start, timeZone)} — ${a.status}`;
+    },
+  );
+}
 
 /** The contact's own appointments; every query filters by account AND contact. */
 function ownBookings(db: Db, accountId: string, contactId: string, deps: Pick<AiDeps, "busy">): CustomerBookings {
@@ -429,31 +504,38 @@ async function sendAppointmentConfirmedTemplate(
   conversationId: string,
   contactId: string,
   startStr: string,
+  timeZone: string,
   booked?: { service?: string | null; stylist?: string | null; date?: string; time?: string },
-) {
+): Promise<boolean> {
   const { data: tplRow } = await db
     .from("message_templates")
     .select("*")
     .eq("account_id", accountId)
     .eq("name", "appointment_confirmed")
-    .eq("status", "approved")
+    // Meta's enum, stored verbatim (template-status.ts). This was "approved"
+    // and matched nothing, so the confirmation was never sent.
+    .eq("status", "APPROVED")
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (!tplRow) return;
+  if (!tplRow) return false;
 
   const tpl = tplRow as MessageTemplate;
   const { keys, named } = templateVariables(tpl.body_text);
   let params: string[] = [];
   if (keys.length > 0) {
     const day = startStr.trim().slice(0, 10);
+    // The token is the booking's number among that day's appointments —
+    // the business's own day (a UTC day would split an Indian morning
+    // across two dates), cancelled ones not counted.
     const { count } = /^\d{4}-\d{2}-\d{2}$/.test(day)
       ? await db
           .from("appointments")
           .select("id", { count: "exact", head: true })
           .eq("account_id", accountId)
-          .gte("starts_at", `${day}T00:00:00Z`)
-          .lte("starts_at", `${day}T23:59:59Z`)
+          .neq("status", "cancelled")
+          .gte("starts_at", zonedInstant(day, 0, timeZone).toISOString())
+          .lt("starts_at", zonedInstant(addDays(day, 1), 0, timeZone).toISOString())
       : { count: 1 };
     const tokenNum = String(Math.max(1, count ?? 1));
     const displayTime = booked?.date && booked?.time ? `${booked.date}, ${booked.time}` : booked?.time || startStr;
@@ -480,6 +562,7 @@ async function sendAppointmentConfirmedTemplate(
     templateParams: params,
   });
   await db.from("messages").update({ ai_generated: true, sender_type: "bot" }).eq("id", sent.messageId);
+  return true;
 }
 
 async function handOff(

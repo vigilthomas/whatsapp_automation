@@ -61,6 +61,13 @@ describe("matchByName", () => {
     expect(matchByName(items, "")).toBeUndefined();
   });
 
+  it("matches a name written with a branch instead of its own brackets", () => {
+    const docs = [{ name: "Dr. Sana Rahman (Demo)" }, { name: "Dr. Rohan Mathew (Demo)" }];
+    expect(matchByName(docs, "Dr. Sana Rahman (Thrissur (Demo))")?.name).toBe("Dr. Sana Rahman (Demo)");
+    expect(matchByName(docs, "Dr. Rohan Mathew (Thrissur)")?.name).toBe("Dr. Rohan Mathew (Demo)");
+    expect(matchByName([{ name: "Dr. A (Demo)" }, { name: "Dr. A (Kochi)" }], "Dr. A (Aluva)")).toBeUndefined();
+  });
+
   it("takes the longest listed name inside a longer one (the model sometimes adds the branch)", () => {
     const docs = [{ name: "Dr. Arjun Pillai" }, { name: "Dr. Arjun Pillai (Demo)" }];
     expect(matchByName(docs, "Dr. Arjun Pillai (Demo) (Aluva)")?.name).toBe("Dr. Arjun Pillai (Demo)");
@@ -74,11 +81,15 @@ describe("findTimes", () => {
   it("lists free times by day with the stylist for each", async () => {
     const r = await findTimes(deps(), call({ service: "haircut - women", stylist: "any", date: "2025-11-24" }));
     expect(r.ok).toBe(true);
-    const days = (r as unknown as { days: { date: string; times: { time: string; stylist: string }[] }[] }).days;
+    const days = (r as unknown as { days: { date: string; times: string[]; stylist?: string; line: string; line_ml: string }[] }).days;
     expect(days).toHaveLength(1);
-    expect(days[0].times[0]).toEqual({ time: "09:00", label: "9:00 am", stylist: "Anjali Menon" });
-    // Rahul isn't linked to this service, so he's never offered for it.
-    expect(days[0].times.every((t) => t.stylist === "Anjali Menon")).toBe(true);
+    expect(days[0].times[0]).toBe("09:00");
+    // Rahul isn't linked to this service, so he's never offered for it: one stylist for the whole day.
+    expect(days[0].stylist).toBe("Anjali Menon");
+    // At most five times, written out ready to send — never a raw date.
+    expect(days[0].times).toHaveLength(5);
+    expect(days[0].line).toBe("• Monday, 24 November: 9:00 am, 9:30 am, 10:00 am, 10:30 am or 11:00 am");
+    expect(days[0].line_ml).toMatch(/^• നവംബർ 24, തിങ്കളാഴ്‌?ച: 9:00 am, 9:30 am, 10:00 am, 10:30 am, 11:00 am$/);
   });
 
   it("returns the next open days when no date is given, skipping Sunday", async () => {
@@ -94,20 +105,53 @@ describe("findTimes", () => {
 
   it("starts the list at the time of day asked for, so evenings are reachable", async () => {
     const r = (await findTimes(deps(), call({ service: "Hair Spa", stylist: "any", date: "2025-11-25", after: "16:00" }))) as unknown as {
-      days: { times: { time: string }[] }[];
+      days: { times: string[]; line: string }[];
     };
-    expect(r.days[0].times[0].time).toBe("16:00");
+    expect(r.days[0].times[0]).toBe("16:00");
     // Written out, so the model never has to convert 24-hour times (it once wrote noon as "12:00 am").
-    expect((r.days[0].times[0] as unknown as { label: string }).label).toBe("4:00 pm");
-    expect(r.days[0].times.every((t) => t.time >= "16:00")).toBe(true);
+    expect(r.days[0].line).toContain(": 4:00 pm,");
+    expect(r.days[0].times.every((t) => t >= "16:00")).toBe(true);
   });
 
   it("leaves out booked times", async () => {
     const busy = async () => [{ doctor_id: "d1", starts_at: "2025-11-24T03:30:00Z", ends_at: "2025-11-24T04:15:00Z" }];
     const r = (await findTimes(deps({ busy }), call({ service: "Haircut - Women", stylist: "Anjali", date: "2025-11-24" }))) as unknown as {
-      days: { times: { time: string }[] }[];
+      days: { times: string[] }[];
     };
-    expect(r.days[0].times[0].time).toBe("09:45");
+    expect(r.days[0].times[0]).toBe("09:45");
+  });
+});
+
+describe("findTimes — the exact time asked for, and days that can't be booked", () => {
+  type Offer = { ok: boolean; error?: string; askedTime?: { time: string; label: string; free: boolean }; days: { date: string; times: string[]; line: string }[] };
+
+  it("says whether exactly that time is free, with the nearest times in time order", async () => {
+    const free = (await findTimes(deps(), call({ service: "Hair Spa", stylist: "any", date: "2025-11-25", time: "10:00" }))) as unknown as Offer;
+    expect(free).toMatchObject({ ok: true, askedTime: { time: "10:00", label: "10:00 am", free: true } });
+    expect(free.days[0].times).toContain("10:00");
+
+    const taken = (await findTimes(deps(), call({ service: "Hair Spa", stylist: "any", date: "2025-11-25", time: "12:50" }))) as unknown as Offer;
+    expect(taken).toMatchObject({ ok: true, askedTime: { time: "12:50", label: "12:50 pm", free: false } });
+    expect(taken.days[0].times).toHaveLength(5);
+    expect(taken.days[0].times).toEqual([...taken.days[0].times].sort());
+    expect(taken.days[0].times).toEqual(expect.arrayContaining(["12:30", "13:00"]));
+  });
+
+  it("explains a closed weekday and offers the nearest open days", async () => {
+    const r = (await findTimes(deps(), call({ service: "Hair Spa", date: "2025-11-30", time: "12:50" }))) as unknown as Offer;
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("Sunday, 30 November is a Sunday, and we are closed on Sundays.");
+    expect(r.days.map((d) => d.date)).toEqual(["2025-11-28", "2025-11-29"]);
+  });
+
+  it("explains a day too far ahead, or already past", async () => {
+    const far = (await findTimes(deps(), call({ service: "Hair Spa", date: "2025-12-10" }))) as unknown as Offer;
+    expect(far.ok).toBe(false);
+    expect(far.error).toContain("too far ahead: bookings can only be made up to Sunday, 30 November (7 days ahead)");
+    expect(far.days.length).toBeGreaterThan(0);
+    const past = (await findTimes(deps(), call({ service: "Hair Spa", date: "2025-11-20" }))) as unknown as Offer;
+    expect(past.error).toContain("has already passed");
+    expect(await findTimes(deps(), call({ service: "Hair Spa", date: "25 Nov" }))).toMatchObject({ ok: false });
   });
 });
 
@@ -131,7 +175,18 @@ describe("bookTime", () => {
     const d = deps();
     const r = await bookTime(d, call({ tool: "book", service: "Hair Spa", stylist: "any", start: "2025-11-25 10:10" }));
     expect(r).toMatchObject({ ok: false });
-    expect((r as unknown as { freeTimes: unknown[] }).freeTimes.length).toBeGreaterThan(0);
+    expect((r as unknown as { days: { times: string[] }[] }).days[0].times.length).toBeGreaterThan(0);
+    expect(d.book).not.toHaveBeenCalled();
+  });
+
+  it("never books the same appointment twice", async () => {
+    const mine: OwnAppointment = {
+      id: "a-dup", service: "Hair Spa", doctor_id: "d2", branch_id: "b1",
+      starts_at: "2025-11-25T04:30:00Z", ends_at: "2025-11-25T05:30:00Z", status: "scheduled",
+    };
+    const d = deps({ own: { list: async () => [mine], cancel: async () => "ok", move: async () => "ok" } });
+    const r = await bookTime(d, call({ tool: "book", service: "Hair Spa", stylist: "any", start: "2025-11-25 10:00" }));
+    expect(r).toMatchObject({ ok: false, alreadyBooked: { time: "10:00 am" } });
     expect(d.book).not.toHaveBeenCalled();
   });
 
@@ -302,14 +357,25 @@ describe("rescheduleAppointment", () => {
     expect(r).toMatchObject({ ok: true });
     // …but find_times for someone else still sees it as taken.
     const t = (await findTimes(deps({ busy }), call({ service: "Hair Spa", stylist: "Rahul", date: "2025-11-25" }))) as unknown as {
-      days: { times: { time: string }[] }[];
+      days: { times: string[] }[];
     };
-    expect(t.days[0].times.map((x) => x.time)).not.toContain("10:00");
+    expect(t.days[0].times).not.toContain("10:00");
     // Only the customer's own booking (from their list) is ignored.
     const t2 = (await findTimes(deps({ busy, own: own() }), call({ service: "Hair Spa", stylist: "Rahul", date: "2025-11-25", appointment: "a-up" }))) as unknown as {
-      days: { times: { time: string }[] }[];
+      days: { times: string[] }[];
     };
-    expect(t2.days[0].times.map((x) => x.time)).toContain("10:00");
+    expect(t2.days[0].times).toContain("10:00");
+  });
+
+  it("keeps the same stylist when finding times to move to, unless another is named", async () => {
+    const t = (await findTimes(deps({ own: own() }), call({ service: "Hair Spa", stylist: "any", date: "2025-11-26", appointment: "a-up" }))) as unknown as {
+      stylist: string;
+    };
+    expect(t.stylist).toBe("Rahul Nair");
+    const other = (await findTimes(deps({ own: own() }), call({ service: "Hair Spa", stylist: "Anjali", date: "2025-11-26", appointment: "a-up" }))) as unknown as {
+      stylist: string;
+    };
+    expect(other.stylist).toBe("Anjali Menon");
   });
 
   it("refuses someone else's appointment, a past one, a busy time and a closed day", async () => {
@@ -320,7 +386,7 @@ describe("rescheduleAppointment", () => {
     expect(await rescheduleAppointment(d, call({ tool: "reschedule", appointment: "a-miss", start: "2025-11-27 12:00" }))).toMatchObject({ ok: false });
     expect(await rescheduleAppointment(d, call({ tool: "reschedule", appointment: "a-up", start: "2025-11-27 11:00" }))).toMatchObject({
       ok: false,
-      freeTimes: expect.any(Array),
+      days: expect.any(Array),
     });
     expect(await rescheduleAppointment(d, call({ tool: "reschedule", appointment: "a-up", start: "2025-11-30 11:00" }))).toMatchObject({ ok: false });
     expect(o.move).not.toHaveBeenCalled();

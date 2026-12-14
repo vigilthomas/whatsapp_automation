@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AiProviderError, checkBaseUrl, complete } from "./provider";
+import { AiProviderError, actionFromToolCall, checkBaseUrl, complete } from "./provider";
 
 describe("checkBaseUrl", () => {
   it("accepts local and LAN Ollama addresses, cleaned", () => {
@@ -125,5 +125,49 @@ describe("complete (OpenAI-compatible providers)", () => {
     await expect(
       complete({ provider: "ollama", model: "m", apiKey: "", baseUrl: "http://localhost:11434", system: "s", turns: [] }),
     ).rejects.toThrow("Ollama 404: model not found");
+  });
+});
+
+describe("actionFromToolCall (gpt-oss native tool calls Groq refused)", () => {
+  it("turns a function call into the plain JSON action", () => {
+    const out = actionFromToolCall('{"name":"find_times","arguments":{"service":"Consultation","date":"2026-12-16","time":"12:50"}}');
+    expect(JSON.parse(out!)).toEqual({ action: "find_times", service: "Consultation", date: "2026-12-16", time: "12:50" });
+  });
+  it("reads string arguments and a functions. prefix", () => {
+    const out = actionFromToolCall('{"name":"functions.book","arguments":"{\\"start\\":\\"2026-12-16 12:30\\"}"}');
+    expect(JSON.parse(out!)).toEqual({ action: "book", start: "2026-12-16 12:30" });
+  });
+  it("passes other JSON through and gives up on plain text", () => {
+    expect(actionFromToolCall('{"reply":"Hi","handoff":false}')).toBe('{"reply":"Hi","handoff":false}');
+    expect(actionFromToolCall("sorry")).toBeNull();
+    expect(actionFromToolCall("")).toBeNull();
+  });
+});
+
+describe("complete — refused native tool call", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("uses failed_generation as the action instead of failing the reply", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: { message: "Tool choice is none, but model called a tool", code: "tool_use_failed", failed_generation: '{"name":"my_appointments","arguments":{}}' },
+        }),
+        { status: 400 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await complete({ provider: "groq", model: "m", apiKey: "k", system: "s", turns: [{ role: "user", content: "hi" }] });
+    expect(JSON.parse(out)).toEqual({ action: "my_appointments" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("asks again when nothing usable came back", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "Tool choice is none, but model called a tool", code: "tool_use_failed" } }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":"ok","handoff":false}' } }] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await complete({ provider: "groq", model: "m", apiKey: "k", system: "s", turns: [{ role: "user", content: "hi" }] });
+    expect(out).toBe('{"reply":"ok","handoff":false}');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

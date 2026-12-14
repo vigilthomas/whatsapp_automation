@@ -91,7 +91,16 @@ export function checkBaseUrl(raw: unknown): string | null {
 }
 
 const MAX_RATE_RETRIES = 3;
-const MAX_RETRY_WAIT_MS = 20_000;
+/**
+ * Longest single wait for a 429. A per-minute token cap (Groq's free
+ * tier: 8,000 tokens a minute, and one booking reply is two or three
+ * calls of ~4,000 tokens each) asks for waits of 20–60 s; at the old 20 s
+ * cap the second call of a reply gave up and the customer got no answer
+ * at all. A minute always clears a per-minute cap. A per-DAY cap asks for
+ * minutes or hours and still fails fast. The self-hosted server (Docker,
+ * standalone output) doesn't cut `after()` work off at maxDuration.
+ */
+const MAX_RETRY_WAIT_MS = 60_000;
 
 /**
  * How long a 429 asks us to wait, in ms: the provider's "try again in
@@ -103,6 +112,38 @@ export function retryAfterMs(message: string, header: string | null): number | n
   if (m && (m[1] || m[2])) return Math.ceil((Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0)) * 1000);
   const secs = Number(header);
   return header && Number.isFinite(secs) ? secs * 1000 : null;
+}
+
+function isToolUseFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown };
+  return e.code === "tool_use_failed" || (typeof e.message === "string" && /called a tool/i.test(e.message));
+}
+
+/**
+ * A native function call the provider refused, as our plain JSON action:
+ * {"name": "find_times", "arguments": {...}} (arguments may be a JSON
+ * string, the name may carry a "functions." prefix) →
+ * {"action": "find_times", ...}. Text that already holds a JSON object is
+ * returned as it is — parseModelReply reads it, and hands anything
+ * unusable to staff. Null when there is nothing to use.
+ */
+export function actionFromToolCall(generation: string): string | null {
+  const text = generation.trim();
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    const call = (Array.isArray(parsed) ? parsed[0] : parsed) as { name?: unknown; arguments?: unknown; parameters?: unknown } | null;
+    if (call && typeof call.name === "string") {
+      const raw = call.arguments ?? call.parameters ?? {};
+      const args = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
+      const action = call.name.slice(call.name.lastIndexOf(".") + 1);
+      return JSON.stringify({ ...(args && typeof args === "object" ? args : {}), action });
+    }
+  } catch {
+    // not one JSON value: fall through
+  }
+  return text.includes("{") ? text : null;
 }
 
 export async function complete({
@@ -188,6 +229,18 @@ export async function complete({
     // mode rather than failing the reply; the prompt still asks for JSON.
     if (!res.ok && typeof data?.error === "object" && data.error.code === "json_validate_failed") {
       if (data.error.failed_generation) return data.error.failed_generation;
+      ({ res, data } = await post(false));
+    }
+    // gpt-oss sometimes writes an action as a native function call although
+    // no tools are offered; Groq refuses it (400 tool_use_failed, "Tool
+    // choice is none, but model called a tool") — and before this, the
+    // customer got no reply at all. What the model wrote comes back in
+    // failed_generation: use it as the action it meant. With nothing
+    // usable, ask once more (without JSON mode, as above).
+    for (let i = 0; i < 2 && !res.ok && isToolUseFailure(data?.error); i++) {
+      const generation = typeof data?.error === "object" ? data.error.failed_generation : undefined;
+      const action = generation ? actionFromToolCall(generation) : null;
+      if (action) return action;
       ({ res, data } = await post(false));
     }
     if (!res.ok) {

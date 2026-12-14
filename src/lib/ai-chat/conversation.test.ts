@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_HANDOFF_REPLY, type ChatTurn } from "./model";
-import { MAX_TOOL_ROUNDS, converse } from "./conversation";
+import { MAX_TOOL_ROUNDS, converse, isDeclineOnly } from "./conversation";
 
 const user = (content: string): ChatTurn => ({ role: "user", content });
 
@@ -57,5 +57,29 @@ describe("converse", () => {
 
   it("allows look-up, find times and reschedule in one message", () => {
     expect(MAX_TOOL_ROUNDS).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("a message that only says no", () => {
+  it("recognises no in English, Malayalam and Manglish — not yes or a time", () => {
+    for (const t of ["no", "No.", "no thanks", "Nope 👍", "nothing", "വേണ്ട", "ഇല്ല", "മതി", "ഇല്ല നന്ദി", "illa", "venda"]) expect(isDeclineOnly(t)).toBe(true);
+    for (const t of ["yes", "ok", "അതെ", "12:30", "no, make it 4 pm", "I can't come", "cancel"]) expect(isDeclineOnly(t)).toBe(false);
+  });
+
+  it("never books or checks times for it — the model is told to just answer", async () => {
+    const { ask, seen } = model(
+      '{"action":"book","service":"Consultation","stylist":"Dr X","start":"2026-12-16 11:00","name":"A"}',
+      '{"reply":"Have a great day!","handoff":false}',
+    );
+    const run = vi.fn();
+    const out = await converse({
+      ask,
+      turns: [user("book 11 am"), { role: "assistant", content: "Booked. Anything else?" }, user("no")],
+      run,
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(out.steps[0].result).toMatchObject({ ok: false });
+    expect(seen[1][seen[1].length - 1].content).toContain("Take no action");
+    expect(out.decision.reply).toBe("Have a great day!");
   });
 });

@@ -15,6 +15,31 @@
 import type { ToolCall, ToolResult } from "./booking";
 import { DEFAULT_HANDOFF_REPLY, parseModelReply, type ChatTurn, type ModelDecision } from "./model";
 
+/**
+ * A message that only says no ("no", "nothing", "no thanks", "വേണ്ട",
+ * "ഇല്ല", "മതി"…). Answering "anything else?" with "no" once made the
+ * model book the same time again; as a reply to "shall I book it?" it must
+ * not book either. So for such a message no action that checks or changes
+ * a booking is run — the model is told to just answer.
+ */
+const DECLINES = new Set([
+  "no", "nope", "nah", "no thanks", "no thank you", "no thx", "nothing", "nothing else", "not now", "no need", "thats all", "that s all",
+  "illa", "venda", "mathi", "onnum venda", "onnum illa", "venda thanks",
+  "വേണ്ട", "ഇല്ല", "മതി", "ഒന്നും വേണ്ട", "ഒന്നും ഇല്ല", "വേണ്ട നന്ദി", "ഇല്ല നന്ദി",
+  "नहीं", "nahi", "nahin", "kuch nahi",
+]);
+
+export function isDeclineOnly(text: string): boolean {
+  const t = text
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return DECLINES.has(t) || DECLINES.has(t.replace(/ (thanks|thank you|thx|നന്ദി)$/, ""));
+}
+
+const GUARDED: ReadonlySet<ToolCall["tool"]> = new Set(["find_times", "book", "confirm", "cancel", "reschedule"]);
+
 /** Actions allowed while answering one inbound message. */
 export const MAX_TOOL_ROUNDS = 4;
 
@@ -35,6 +60,9 @@ export async function converse({
 }): Promise<{ decision: ModelDecision; steps: ConverseStep[] }> {
   const steps: ConverseStep[] = [];
   let retried = false;
+  // The customer's newest message (consecutive messages are joined by newlines).
+  const lastUser = [...turns].reverse().find((t) => t.role === "user")?.content.split("\n").pop() ?? "";
+  const declined = isDeclineOnly(lastUser);
   const next = async (): Promise<ModelDecision> => {
     const d = parseModelReply(await ask(turns));
     if (!d.unreadable || retried) return d;
@@ -56,7 +84,13 @@ export async function converse({
       };
     }
     const call = decision.tool;
-    const result = await run(call);
+    const result: ToolResult =
+      declined && GUARDED.has(call.tool)
+        ? {
+            ok: false,
+            error: `Not done: their last message only says "${lastUser.trim()}" — that is not a request to book, check, confirm, cancel or move anything. Take no action; just answer it (after something was done: a warm goodbye; after a summary: ask what they would like to change).`,
+          }
+        : await run(call);
     steps.push({ call, result });
     turns.push(
       { role: "assistant", content: JSON.stringify({ action: call.tool, ...withoutTool(call) }) },
