@@ -144,8 +144,11 @@ describe("buildSystemPrompt", () => {
         defaultService: "Consultation",
       },
     });
-    expect(prompt).toContain("2026-12-14 Monday (today) — closed");
+    // Dates and weekdays only — open/closed comes from find_times, never from this list.
+    expect(prompt).toContain("2026-12-14 Monday (today)\n");
     expect(prompt).toContain("2026-12-15 Tuesday\n");
+    expect(prompt).not.toContain("— closed");
+    expect(prompt).toContain("check again every time");
     expect(prompt).toContain("[id 3f2c2001] Consultation — Dr. Rohan Mathew — Tuesday, 15 December at 12:30 pm — scheduled");
     expect(prompt).toContain('No service named → "Consultation"');
     // Never a canned holding message; a handover sends nothing.

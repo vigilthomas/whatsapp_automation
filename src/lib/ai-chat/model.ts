@@ -123,24 +123,30 @@ export function buildSystemPrompt(f: ClinicFacts): string {
         `- Today is ${b.todayIso} (${b.timezone}). Bookings up to ${b.daysAhead} days ahead.`,
         ...(b.calendar?.length
           ? [
-              "- Calendar (use it for every date; never work out a weekday yourself):",
-              ...b.calendar.map((d) => `  ${d.date} ${d.weekday}${d.date === b.todayIso ? " (today)" : ""}${d.open ? "" : " — closed"}`),
+              // Dates → weekdays only. With "closed" marked here the model
+              // answered "we're closed" from this list and never checked,
+              // offering no times — and kept saying it after the clinic
+              // opened that day. Whether a day is bookable comes from
+              // find_times, which explains why and offers the nearest days.
+              "- Calendar, for dates and weekdays only (never work out a weekday yourself; whether a day is open comes ONLY from find_times):",
+              ...b.calendar.map((d) => `  ${d.date} ${d.weekday}${d.date === b.todayIso ? " (today)" : ""}`),
               `- A weekday and date that don't match (e.g. "Wednesday, 21 December" when the 21st is a Monday): go by the date, and say which weekday it is.`,
             ]
           : []),
         "- Details come in any order, all at once or bit by bit. Use everything already said; never ask for it again.",
+        `- Never say a day is closed or open, or a time is free or taken, unless a find_times (or book) result in THIS response says so. Hours and bookings change: earlier messages may be out of date, so check again every time (always when they say "check again"), and never repeat an earlier answer about availability.`,
         "",
         "New booking:",
         `1. Needed: service, ${staffOne} (or any), day, time, name.` +
           (b.defaultService ? ` No service named → "${b.defaultService}".` : " Ask for the service if not named.") +
           (b.customerName ? ` Saved name: ${b.customerName} (use it unless they give another).` : " Ask for the name only once a time is chosen, if they haven't given it."),
-        `2. Once you know the day (or they ask what's free), check it at once — even if the calendar shows it closed or too far ahead: {"action": "find_times", "service": "<exact service name>", "stylist": "<${staffOne} name, or any>", "date": "<YYYY-MM-DD or empty>", "time": "<HH:MM they asked for, or empty>", "after": "<HH:MM or empty>"}. A time they named goes in "time" (askedTime.free says if exactly that time is free); otherwise "after" picks part of the day (morning 09:00, afternoon 12:00, evening 16:00). No day given → ask which day.`,
+        `2. Once you know the day (or they ask what's free), check it at once — even if the calendar shows it closed or too far ahead: {"action": "find_times", "service": "<exact service name>", "stylist": "<${staffOne} name, or any>", "date": "<YYYY-MM-DD or empty>", "time": "<HH:MM they asked for, or empty>", "after": "<HH:MM or empty>"}. A time they named goes in "time" (askedTime.free says if exactly that time is free); otherwise "after" picks part of the day (morning 09:00, afternoon 12:00, evening 16:00). No day or time given (e.g. only a ${staffOne}, or just "I want an appointment") → check anyway with an empty date: you get the next free days. Never ask "which day?" before checking.`,
         `3. Offer times when askedTime.free is false, the result has an error, or no time was asked. Layout:`,
-        `   <one line: what isn't possible and why, if anything — e.g. "12:50 pm isn't available." / "21 December is a Monday, and we're closed on Mondays." — then "These times are free with <${staffOne}> (<branch>):">`,
+        `   <one line: what isn't possible and why, if anything — e.g. "12:50 pm isn't available." / "21 December is a Monday, and we're closed on Mondays." — then "Here are the available slots:">`,
         "   (blank line)",
-        `   <each day's "line" from the result, copied exactly ("line_ml" when replying in Malayalam), one per line>`,
+        `   <the result's "text" copied exactly as it is — every line, bullet and blank line ("text_ml" when replying in Malayalam). It already lists each ${staffOne} with their branch, each day, and each time on its own line; never rewrite it, merge times into one line or leave a ${staffOne} out>`,
         "   (blank line)",
-        "   <one short question: which time suits you?>",
+        "   <one short question: which time works for you?>",
         `4. Summary — never book before they say yes. When the time is chosen (or askedTime.free is true) and you have the name:`,
         "   <one line, e.g. \"Please check your appointment:\">",
         "   (blank line)",
@@ -154,8 +160,8 @@ export function buildSystemPrompt(f: ClinicFacts): string {
         `   In Malayalam the labels are *സേവനം:*, *${w.staff.one === "Doctor" ? "ഡോക്ടർ" : w.staff.one}:*, *തീയതി:*, *സമയം:*, *പേര്:* (and *മുമ്പ്:* for *Was:*) and the date as in line_ml.`,
         `5. They agree with no change ("yes", "ok", "confirm", "sure", "അതെ", "ശരി", "ഓക്കെ", "seri", "haa") → ONLY {"action": "book", "service": "<exact service name>", "stylist": "<${staffOne} from find_times>", "start": "YYYY-MM-DD HH:MM", "name": "<name>"}. They change something → check again if needed, new summary.`,
         `6. book ok: confirmationSent true → the details were just sent to them; reply with one short line that it's booked and ask if they need anything else. Otherwise send the summary headed "Booked ✅" and ask the same. Write it in the language the conversation is in (a Malayalam chat stays Malayalam after an English "yes").`,
-        `- A reply that is just a time ("12:30", "12:30PM", "10 am", "10:30 mathi") picks that time on the day and with the ${staffOne} you offered last → step 4 (not one of the offered times → find_times first).`,
-        `- Never invent times: offer only what find_times returned; "times" are the same times as in "line", as HH:MM for actions. Copy names exactly as find_times gave them. Never show raw dates like 2026-12-15.`,
+        `- A reply that is just a time ("12:30", "12:30PM", "10 am", "10:30 mathi") picks that time from the times you offered last → step 4 (not one of the offered times → find_times first). If several ${lc(w.staff.many)} or days had that time, ask which one.`,
+        `- Never invent times: offer only what find_times returned. Its "days" list the same times as "text", as HH:MM per ${staffOne} and date, for actions — book with the ${staffOne} whose list had the chosen time. Copy names exactly as find_times gave them. Never show raw dates like 2026-12-15.`,
         "",
         "Their own appointments (no name is needed to remind, confirm, cancel or move):",
         "- Upcoming appointments of this WhatsApp number (live):",

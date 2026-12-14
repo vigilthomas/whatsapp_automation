@@ -30,6 +30,7 @@ function deps(over: Partial<AiDeps> = {}): AiDeps {
       { id: "d1", name: "Anjali Menon", branch_id: "b1" },
       { id: "d2", name: "Rahul Nair", branch_id: "b1" },
     ],
+    branches: [{ id: "b1", name: "Kochi" }],
     // Only Anjali does women's haircuts; Hair Spa has no links → anyone.
     doctorServices: [{ doctor_id: "d1", service_id: "s1" }],
     contactName: null,
@@ -81,20 +82,34 @@ describe("findTimes", () => {
   it("lists free times by day with the stylist for each", async () => {
     const r = await findTimes(deps(), call({ service: "haircut - women", stylist: "any", date: "2025-11-24" }));
     expect(r.ok).toBe(true);
-    const days = (r as unknown as { days: { date: string; times: string[]; stylist?: string; line: string; line_ml: string }[] }).days;
-    expect(days).toHaveLength(1);
-    expect(days[0].times[0]).toBe("09:00");
-    // Rahul isn't linked to this service, so he's never offered for it: one stylist for the whole day.
-    expect(days[0].stylist).toBe("Anjali Menon");
-    // At most five times, written out ready to send — never a raw date.
-    expect(days[0].times).toHaveLength(5);
-    expect(days[0].line).toBe("• Monday, 24 November: 9:00 am, 9:30 am, 10:00 am, 10:30 am or 11:00 am");
-    expect(days[0].line_ml).toMatch(/^• നവംബർ 24, തിങ്കളാഴ്‌?ച: 9:00 am, 9:30 am, 10:00 am, 10:30 am, 11:00 am$/);
+    const o = r as unknown as { days: { date: string; times: string[]; stylist: string }[]; text: string; text_ml: string };
+    expect(o.days).toHaveLength(1);
+    expect(o.days[0].times[0]).toBe("09:00");
+    // Rahul isn't linked to this service, so he's never offered for it.
+    expect(o.days[0].stylist).toBe("Anjali Menon");
+    // At most five times, written out ready to send: stylist – branch, the day, one time per line.
+    expect(o.days[0].times).toHaveLength(5);
+    expect(o.text).toBe(
+      "*Anjali Menon – Kochi*\n• Monday, 24 November:\n    ◦ 9:00 am\n    ◦ 9:30 am\n    ◦ 10:00 am\n    ◦ 10:30 am\n    ◦ 11:00 am",
+    );
+    expect(o.text_ml).toMatch(/^\*Anjali Menon – Kochi\*\n• നവംബർ 24, തിങ്കളാഴ്‌?ച:\n    ◦ 9:00 am\n/);
   });
 
-  it("returns the next open days when no date is given, skipping Sunday", async () => {
-    const r = (await findTimes(deps(), call({ service: "Hair Spa" }))) as unknown as { days: { date: string }[] };
-    expect(r.days.map((d) => d.date)).toEqual(["2025-11-24", "2025-11-25", "2025-11-26"]);
+  it("with no stylist named, lists each stylist on their own, soonest first", async () => {
+    const r = (await findTimes(deps(), call({ service: "Hair Spa" }))) as unknown as { days: { date: string; stylist: string }[]; text: string };
+    expect(r.days.map((d) => [d.stylist, d.date])).toEqual([
+      ["Anjali Menon", "2025-11-24"],
+      ["Rahul Nair", "2025-11-24"],
+    ]);
+    expect(r.text).toContain("*Anjali Menon – Kochi*\n• Monday, 24 November:\n");
+    expect(r.text).toContain("\n\n*Rahul Nair – Kochi*\n• Monday, 24 November:\n");
+  });
+
+  it("with a stylist named but no day, gives their next open days, skipping Sunday", async () => {
+    const busy = async () => [{ doctor_id: "d2", starts_at: "2025-11-24T03:30:00Z", ends_at: "2025-11-24T12:30:00Z" }];
+    const r = (await findTimes(deps({ busy }), call({ service: "Hair Spa", stylist: "Rahul" }))) as unknown as { days: { date: string }[] };
+    // Monday is fully booked for Rahul: Tuesday and Wednesday.
+    expect(r.days.map((d) => d.date)).toEqual(["2025-11-25", "2025-11-26"]);
   });
 
   it("explains unknown services, stylists who don't offer it, and closed days", async () => {
@@ -105,11 +120,12 @@ describe("findTimes", () => {
 
   it("starts the list at the time of day asked for, so evenings are reachable", async () => {
     const r = (await findTimes(deps(), call({ service: "Hair Spa", stylist: "any", date: "2025-11-25", after: "16:00" }))) as unknown as {
-      days: { times: string[]; line: string }[];
+      days: { times: string[] }[];
+      text: string;
     };
     expect(r.days[0].times[0]).toBe("16:00");
     // Written out, so the model never has to convert 24-hour times (it once wrote noon as "12:00 am").
-    expect(r.days[0].line).toContain(": 4:00 pm,");
+    expect(r.text).toContain("◦ 4:00 pm\n");
     expect(r.days[0].times.every((t) => t >= "16:00")).toBe(true);
   });
 
@@ -141,7 +157,8 @@ describe("findTimes — the exact time asked for, and days that can't be booked"
     const r = (await findTimes(deps(), call({ service: "Hair Spa", date: "2025-11-30", time: "12:50" }))) as unknown as Offer;
     expect(r.ok).toBe(false);
     expect(r.error).toContain("Sunday, 30 November is a Sunday, and we are closed on Sundays.");
-    expect(r.days.map((d) => d.date)).toEqual(["2025-11-28", "2025-11-29"]);
+    // The nearest open day (Saturday) for each stylist.
+    expect(r.days.map((d) => d.date)).toEqual(["2025-11-29", "2025-11-29"]);
   });
 
   it("explains a day too far ahead, or already past", async () => {

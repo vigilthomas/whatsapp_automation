@@ -214,7 +214,10 @@ export function toolRunner(
   return async (call) => {
     if (!deps) {
       // loadDeps reads the contact's name only; a missing contact is fine.
-      const base = await loadDeps({ accountId, contactId: contactId ?? "00000000-0000-0000-0000-000000000000" }, bookingConfig);
+      const loaded = await loadDeps({ accountId, contactId: contactId ?? "00000000-0000-0000-0000-000000000000" }, bookingConfig);
+      // Branch names for the "Dr. X – Aluva" headings of offered times.
+      const { data: branchRows } = await db.from("branches").select("id, name").eq("account_id", accountId);
+      const base = { ...loaded, branches: (branchRows ?? []) as { id: string; name: string }[] };
       const real = contactId ? ownBookings(db, accountId, contactId, base) : emptyBookings;
       deps = dryRun
         ? { ...base, book: async () => "ok", own: { list: real.list, confirm: async () => "ok", cancel: async () => "ok", move: async () => "ok" } }

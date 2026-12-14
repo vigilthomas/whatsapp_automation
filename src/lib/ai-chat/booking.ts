@@ -86,8 +86,11 @@ export interface CustomerBookings {
   ) => Promise<"ok" | "taken" | "gone">;
 }
 
-/** Booking deps plus the sender's own bookings (absent → those actions fail safely). */
-export type AiDeps = BookingDeps & { own?: CustomerBookings };
+/**
+ * Booking deps plus the sender's own bookings (absent → those actions fail
+ * safely) and branch names (for "Dr. X – Aluva" headings; optional).
+ */
+export type AiDeps = BookingDeps & { own?: CustomerBookings; branches?: { id: string; name: string }[] };
 
 const ACTIVE = new Set(["scheduled", "confirmed"]);
 
@@ -100,11 +103,11 @@ const HHMM = /^\d{2}:\d{2}$/;
 const padTime = (t: string) => (/^\d:\d{2}$/.test(t.trim()) ? `0${t.trim()}` : t.trim());
 const padStart = (s: string) => s.trim().replace(/^(\d{4}-\d{2}-\d{2})[ T](\d:\d{2})$/, "$1 0$2");
 /** Days returned when the customer didn't name one. */
-const DAYS_WHEN_UNSPECIFIED = 3;
+const DAYS_WHEN_UNSPECIFIED = 2;
+/** Stylists shown when the customer didn't name one. */
+const MAX_DOCTORS = 3;
 /** Times offered around a time the customer asked for. */
 const NEAREST_TIMES = 5;
-/** Other days offered when the day asked for can't be booked (or is full). */
-const ALTERNATIVE_DAYS = 2;
 const ANY = /^(any|anyone|any stylist|any doctor|no preference|)$/i;
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
@@ -200,36 +203,58 @@ function localTime(slot: Slot, day: string, deps: BookingDeps): string {
   return hhmm(Math.round((slot.start.getTime() - zonedInstant(day, 0, deps.config.timezone).getTime()) / 60_000));
 }
 
-/**
- * One offered time: "HH:MM" for actions, the same time written out for the
- * customer ("4:00 pm" — the model once wrote noon as "12:00 am" when left
- * to convert), and who it's with.
- */
-function timeOption(slot: Slot, day: string, deps: BookingDeps) {
-  return { time: localTime(slot, day, deps), label: timeLabel(slot.start, deps.config.timezone), stylist: stylistName(slot.doctorId, deps) };
+/** One stylist's free times, by day — what an offer is made of. */
+interface OfferGroup {
+  doctorId: string | null;
+  days: { date: string; times: Slot[] }[];
 }
 
-/** "a, b, c or d" — English; Malayalam lists with commas only. */
-const joinEn = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}` : (xs[0] ?? ""));
+/** "Dr. Arjun Pillai – Aluva": the stylist and, when known, their branch. */
+function heading(doctorId: string | null, deps: BookingDeps): string {
+  const d = doctorId ? deps.doctors.find((x) => x.id === doctorId) : undefined;
+  if (!d) return "";
+  const branch = (deps as AiDeps).branches?.find((b) => b.id === d.branch_id)?.name;
+  return branch ? `${d.name} – ${branch}` : d.name;
+}
 
 /**
- * One day's offer, ready to send: `line` / `line_ml` is the WhatsApp
- * bullet the customer sees ("• Tuesday, 15 December: 11:30 am, 12:00 pm
- * or 12:30 pm") — written here, not by the model, so every list looks the
- * same, is in time order, and never shows a raw date. `times` are the
- * same times as "HH:MM" for book / reschedule, in the same order, with
- * the stylist once when it is the same for all (else per time).
+ * The offer as the customer sees it, written here rather than by the model
+ * so every list has the same shape, is in time order and never shows a raw
+ * date:
+ *
+ *   *Dr. Arjun Pillai – Aluva*
+ *   • Tuesday, 22 December:
+ *       ◦ 10:00 am
+ *       ◦ 10:30 am
+ *
+ *   *Dr. Kavya Nair – Aluva*
+ *   • …
  */
-function dayOffer(day: string, slots: readonly Slot[], deps: BookingDeps) {
+function renderOffer(groups: readonly OfferGroup[], deps: BookingDeps, ml: boolean): string {
   const tz = deps.config.timezone;
-  const opts = slots.map((s) => timeOption(s, day, deps));
-  const names = [...new Set(opts.map((o) => o.stylist))];
+  return groups
+    .map((g) => {
+      const head = heading(g.doctorId, deps);
+      const days = g.days.map((d) =>
+        [`• ${ml ? dayLabelMl(d.date, tz) : dayLabel(d.date, tz)}:`, ...d.times.map((t) => `    ◦ ${timeLabel(t.start, tz)}`)].join("\n"),
+      );
+      return [...(head ? [`*${head}*`] : []), ...days].join("\n");
+    })
+    .join("\n\n");
+}
+
+/**
+ * An offer in an action result: `text` / `text_ml` to copy into the reply,
+ * and `days` — the same times as "HH:MM", per stylist and day — for book
+ * and reschedule.
+ */
+function offerResult(groups: readonly OfferGroup[], deps: BookingDeps) {
   return {
-    date: day,
-    line: `• ${dayLabel(day, tz)}: ${joinEn(opts.map((o) => o.label))}`,
-    line_ml: `• ${dayLabelMl(day, tz)}: ${opts.map((o) => o.label).join(", ")}`,
-    times: opts.map((o) => o.time),
-    ...(names.length === 1 ? { stylist: names[0] } : { stylists: Object.fromEntries(opts.map((o) => [o.time, o.stylist])) }),
+    text: renderOffer(groups, deps, false),
+    text_ml: renderOffer(groups, deps, true),
+    days: groups.flatMap((g) =>
+      g.days.map((d) => ({ date: d.date, stylist: stylistName(g.doctorId, deps), times: d.times.map((t) => localTime(t, d.date, deps)) })),
+    ),
   };
 }
 
@@ -304,64 +329,81 @@ export async function findTimes(deps: BookingDeps, call: ToolCall): Promise<Tool
   const wanted = HHMM.test(at) ? at : "";
   const after = padTime(call.after);
   const from = HHMM.test(after) ? after : "";
-  const byDay = await slotsByDay(r.state, deps, open);
 
-  // One day's offer: the times nearest the one asked for (in time order),
-  // else the first times from `after` on (else from opening).
-  const offer = (day: string) => {
+  // Whose times: the stylist they named, else everyone offering the service
+  // (each listed on their own, so the customer can choose), else nobody
+  // (a business without stylists: opening hours only).
+  const who: (string | null)[] = r.stylist
+    ? [r.stylist.id]
+    : r.state.doctorChoice === "none"
+      ? [null]
+      : doctorsFor(r.state, deps).map((d) => d.id);
+  const perStylist = await Promise.all(
+    who.map(async (id) => ({ id, byDay: await slotsByDay(id ? { ...r.state, doctorChoice: id } : r.state, deps, open) })),
+  );
+  // One day's times: those nearest the time asked for, else the first from
+  // `after` on (else from opening) — in time order either way.
+  const pick = (byDay: Map<string, Slot[]>, day: string) => {
     const all = inOrder(byDay.get(day) ?? []);
-    let picked: Slot[];
-    if (wanted) {
-      picked = nearest(all, day, wanted, deps);
-    } else {
-      picked = all.filter((s) => !from || localTime(s, day, deps) >= from).slice(0, MAX_TIMES_PER_DAY);
-    }
-    return dayOffer(day, picked, deps);
+    return wanted ? nearest(all, day, wanted, deps) : all.filter((t) => !from || localTime(t, day, deps) >= from).slice(0, MAX_TIMES_PER_DAY);
   };
-  const withTimes = (days: string[], max: number) => days.map(offer).filter((d) => d.times.length > 0).slice(0, max);
-  // Other open days, nearest to `day` first, then back in calendar order.
-  const nearestTo = (day: string) =>
-    withTimes(
-      open.filter((d) => d !== day).sort((a, b) => Math.abs(daysBetween(day, a)) - Math.abs(daysBetween(day, b)) || a.localeCompare(b)),
-      ALTERNATIVE_DAYS,
-    ).sort((a, b) => a.date.localeCompare(b.date));
+  // One stylist → a couple of days; several → their first day each, so the list stays short.
+  const daysEach = who.length === 1 ? DAYS_WHEN_UNSPECIFIED : 1;
+  const groupsFor = (days: readonly string[]): OfferGroup[] =>
+    perStylist
+      .map(({ id, byDay }) => {
+        const found: OfferGroup["days"] = [];
+        for (const day of days) {
+          const times = pick(byDay, day);
+          if (times.length) found.push({ date: day, times });
+          if (found.length >= daysEach) break;
+        }
+        return { doctorId: id, days: found.sort((a, b) => a.date.localeCompare(b.date)) };
+      })
+      .filter((g) => g.days.length > 0)
+      // Soonest first; at most MAX_DOCTORS stylists.
+      .sort((a, b) => a.days[0].times[0].start.getTime() - b.days[0].times[0].start.getTime())
+      .slice(0, MAX_DOCTORS);
+  // Other open days, nearest to `day` first.
+  const nearDays = (day: string) =>
+    open.filter((d) => d !== day).sort((a, b) => Math.abs(daysBetween(day, a)) - Math.abs(daysBetween(day, b)) || a.localeCompare(b));
   const base = { service: r.state.serviceName, stylist: r.stylist?.name ?? "any" };
 
   if (!call.date) {
-    const days = withTimes(open, DAYS_WHEN_UNSPECIFIED);
-    if (days.length === 0) return { ok: false, error: "No free times in the booking window." };
-    return { ok: true, ...base, days };
+    const groups = groupsFor(open);
+    if (groups.length === 0) return { ok: false, error: "No free times in the booking window." };
+    return { ok: true, ...base, ...offerResult(groups, deps) };
   }
 
   const requestedDay = { date: call.date, ...labels(call.date, tz) };
   if (!open.includes(call.date)) {
     return {
       ok: false,
-      error: whyNotOpen(call.date, deps) + " Tell them why in one short line and offer the times in days instead.",
+      error: whyNotOpen(call.date, deps) + " Tell them why in one short line and offer the times in text instead.",
       requestedDay,
       ...base,
-      days: nearestTo(call.date),
+      ...offerResult(groupsFor(nearDays(call.date)), deps),
     };
   }
 
-  const day = offer(call.date);
-  if (day.times.length === 0) {
+  const groups = groupsFor([call.date]);
+  if (groups.length === 0) {
     return {
       ok: false,
-      error: `No free times on ${requestedDay.label}${from && !wanted ? ` from ${timeLabel(zonedInstant(call.date, minutesOf(from), tz), tz)}` : ""}. Offer the times in days instead.`,
+      error: `No free times on ${requestedDay.label}${from && !wanted ? ` from ${timeLabel(zonedInstant(call.date, minutesOf(from), tz), tz)}` : ""}. Offer the times in text instead.`,
       requestedDay,
       ...base,
-      days: nearestTo(call.date),
+      ...offerResult(groupsFor(nearDays(call.date)), deps),
     };
   }
   const askedTime = wanted
     ? {
         time: wanted,
         label: timeLabel(zonedInstant(call.date, minutesOf(wanted), tz), tz),
-        free: day.times.includes(wanted),
+        free: groups.some((g) => g.days.some((d) => d.times.some((t) => localTime(t, call.date, deps) === wanted))),
       }
     : undefined;
-  return { ok: true, ...base, ...(askedTime ? { askedTime } : {}), days: [day] };
+  return { ok: true, ...base, ...(askedTime ? { askedTime } : {}), ...offerResult(groups, deps) };
 }
 
 const START = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})$/;
@@ -399,7 +441,7 @@ export async function bookTime(deps: BookingDeps, call: ToolCall): Promise<ToolR
     return {
       ok: false,
       error: `${dayLabel(day, deps.config.timezone)} ${timeLabel(zonedInstant(day, minutesOf(time), deps.config.timezone), deps.config.timezone)} is not free. Offer these times instead.`,
-      days: slots.length ? [dayOffer(day, nearest(slots, day, time, deps), deps)] : [],
+      ...offerResult(slots.length ? [{ doctorId: r.stylist?.id ?? null, days: [{ date: day, times: nearest(slots, day, time, deps) }] }] : [], deps),
     };
   }
 
@@ -548,7 +590,7 @@ export async function rescheduleAppointment(deps: AiDeps, call: ToolCall): Promi
     return {
       ok: false,
       error: `${dayLabel(day, deps.config.timezone)} ${timeLabel(zonedInstant(day, minutesOf(time), deps.config.timezone), deps.config.timezone)} is not free. Offer these times instead.`,
-      days: slots.length ? [dayOffer(day, nearest(slots, day, time, deps), deps)] : [],
+      ...offerResult(slots.length ? [{ doctorId: r.stylist?.id ?? null, days: [{ date: day, times: nearest(slots, day, time, deps) }] }] : [], deps),
     };
   }
   const stylist = slot.doctorId ? deps.doctors.find((d) => d.id === slot.doctorId) : undefined;
