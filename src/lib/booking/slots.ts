@@ -28,8 +28,11 @@ export interface Slot {
   doctorId: string | null;
 }
 
-/** The wall-clock parts of an instant in a zone. */
-function partsIn(date: Date, timeZone: string) {
+/** Building a formatter is slow, and one look at two weeks of slots needs thousands: one per zone. */
+const partsFormats = new Map<string, Intl.DateTimeFormat>();
+function partsFormat(timeZone: string): Intl.DateTimeFormat {
+  const known = partsFormats.get(timeZone);
+  if (known) return known;
   const fmt = new Intl.DateTimeFormat("en-US", {
     timeZone,
     hourCycle: "h23",
@@ -41,8 +44,14 @@ function partsIn(date: Date, timeZone: string) {
     second: "2-digit",
     weekday: "short",
   });
+  partsFormats.set(timeZone, fmt);
+  return fmt;
+}
+
+/** The wall-clock parts of an instant in a zone. */
+function partsIn(date: Date, timeZone: string) {
   const p: Record<string, string> = {};
-  for (const { type, value } of fmt.formatToParts(date)) p[type] = value;
+  for (const { type, value } of partsFormat(timeZone).formatToParts(date)) p[type] = value;
   return p;
 }
 

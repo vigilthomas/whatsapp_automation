@@ -134,4 +134,40 @@ describe("ask before saving", () => {
     expect((await attempt([user("my appointments"), shown, user("Cancel appointment")], cancel)).run).not.toHaveBeenCalled();
     expect((await attempt([user("cancel"), shown, user("Yes, cancel it")], cancel)).run).toHaveBeenCalledOnce();
   });
+
+  it("ends on 'No, nothing else': nothing is run and nothing more is offered", async () => {
+    for (const bye of ["No, nothing else", "ഇല്ല, ഒന്നും വേണ്ട", "नहीं, बस इतना ही"]) {
+      const { ask } = model('{"action":"find_times","service":"Consultation"}', '{"reply":"See you soon!","handoff":false,"buttons":"menu"}');
+      const run = vi.fn();
+      const { decision } = await converse({ ask, run, turns: [user("hi"), { role: "assistant", content: "Anything else?" }, user(bye)] });
+      expect(run).not.toHaveBeenCalled();
+      expect(decision).toMatchObject({ reply: "See you soon!", handoff: false });
+      expect(decision.buttons).toBeUndefined();
+    }
+  });
+});
+
+describe("a date with the wrong year", () => {
+  const days = { first: "2026-12-17", last: "2027-01-15" };
+  const asked = async (action: object, lastShown = "") => {
+    const run = vi.fn(async () => ({ ok: true as const }));
+    const { ask } = model(JSON.stringify(action), '{"reply":"Done.","handoff":false}');
+    await converse({ ask, turns: [user("24 december evening")], run, days, lastShown });
+    return run.mock.calls[0] as unknown[] | undefined;
+  };
+
+  it("means the coming one", async () => {
+    expect(await asked({ action: "find_times", date: "2024-12-24" })).toEqual([expect.objectContaining({ date: "2026-12-24" })]);
+    expect(await asked({ action: "find_times", date: "2026-01-05" })).toEqual([expect.objectContaining({ date: "2027-01-05" })]);
+  });
+
+  it("leaves a day that really has passed, or is too far ahead", async () => {
+    expect(await asked({ action: "find_times", date: "2026-12-16" })).toEqual([expect.objectContaining({ date: "2026-12-16" })]);
+    expect(await asked({ action: "find_times", date: "2027-12-24" })).toEqual([expect.objectContaining({ date: "2027-12-24" })]);
+  });
+
+  it("is put right when booking too", async () => {
+    const card = "*Service:* Dental cleaning\n*Date:* Thursday, 24 December\n*Time:* 5:00 pm\n\nShall I book it?";
+    expect(await asked({ action: "book", start: "2024-12-24 17:00" }, card)).toEqual([expect.objectContaining({ start: "2026-12-24 17:00" })]);
+  });
 });

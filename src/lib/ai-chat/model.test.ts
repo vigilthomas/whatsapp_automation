@@ -60,6 +60,12 @@ describe("parseModelReply", () => {
     expect(ml).toEqual({ reply: "നാളെ രാവിലെ 10:00 am-ന് ബുക്ക് ചെയ്യട്ടെ?", handoff: false, reason: "" });
   });
 
+  it("reads a reply written with real line breaks inside the JSON", () => {
+    // Gemini, in Malayalam, right after a booking.
+    const raw = '{"reply": "ബുക്ക് ചെയ്തു.\n\nമറ്റെന്തെങ്കിലും \\"സഹായം\\" വേണോ?",\n "handoff": false, "reason": "", "buttons": "menu"}';
+    expect(parseModelReply(raw)).toEqual({ reply: 'ബുക്ക് ചെയ്തു.\n\nമറ്റെന്തെങ്കിലും "സഹായം" വേണോ?', handoff: false, reason: "", buttons: "menu" });
+  });
+
   it("marks an unreadable answer so the caller can ask once more", () => {
     expect(parseModelReply("Sure, 10am works").unreadable).toBe(true);
     expect(parseModelReply('{"reply":"Hi","handoff":false}').unreadable).toBeUndefined();
@@ -142,7 +148,6 @@ describe("buildSystemPrompt", () => {
           { date: "2026-12-15", weekday: "Tuesday", open: true },
         ],
         upcoming: ["[id 3f2c2001] Consultation — Dr. Rohan Mathew — Tuesday, 15 December at 12:30 pm — scheduled"],
-        defaultService: "Consultation",
       },
     });
     // Dates and weekdays only — open/closed comes from find_times, never from this list.
@@ -157,7 +162,8 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain('add "buttons" to the reply JSON');
     expect(prompt).not.toContain("• Reschedule an appointment");
     expect(prompt).toContain("[id 3f2c2001] Consultation — Dr. Rohan Mathew — Tuesday, 15 December at 12:30 pm — scheduled");
-    expect(prompt).toContain('No service named → "Consultation"');
+    // The app asks for what is missing, one step at a time (flow.ts).
+    expect(prompt).toContain("Never ask for a missing detail yourself");
     // Never a canned holding message; a handover sends nothing.
     expect(prompt).not.toContain("member of our team");
   });

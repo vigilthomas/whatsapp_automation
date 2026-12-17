@@ -18,7 +18,7 @@
 // actions (booking.ts): free times, booking, and the SENDER'S OWN
 // appointments — look up, cancel, reschedule. The loop itself is in
 // conversation.ts, shared with the dry-run test chat
-// (/api/ai/test-chat), which uses prepareAssistant + toolRunner below
+// (/api/ai/test-chat), which uses prepareAssistant + contactTools below
 // with `dryRun` so nothing is sent or saved.
 //
 // "Start new" in the inbox, or the customer sending /clear (/new,
@@ -65,8 +65,9 @@ import {
   type ToolCall,
   type ToolResult,
 } from "./booking";
-import { converse } from "./conversation";
-import { buttonsAsText, expandTap, replyButtons } from "./buttons";
+import { converse, type BookingDays } from "./conversation";
+import { buttonsAsText, customerLang, expandTap, replyButtons, replyLang, type Lang } from "./buttons";
+import { answerTap, nextStep, pickFromCall, type FlowContext, type FlowReply } from "./flow";
 import { loadDeps } from "@/lib/booking/runner";
 import { parseBookingConfig, type BookingConfig } from "@/lib/booking/settings";
 import { withClinic } from "@/lib/booking/clinic";
@@ -118,6 +119,8 @@ export interface PreparedAssistant {
   system: string;
   bookingConfig: BookingConfig;
   customerName: string | null;
+  /** The business's word for a doctor, in English. */
+  staff: string;
 }
 
 /** Load the account's AI settings and build the prompt; null when the assistant is off or has no key. */
@@ -150,9 +153,6 @@ export async function prepareAssistant(db: Db, accountId: string, contactId: str
     const date = addDays(todayIso, i);
     return { date, weekday: dayLabel(date, bookingConfig.timezone).split(",")[0], open: openDays.has(date) };
   });
-  // The booking settings' default service, when it is one of the listed services.
-  const defaultService =
-    facts.services.find((s) => s.name.trim().toLowerCase() === bookingConfig.defaultService.trim().toLowerCase())?.name ?? null;
   const system = buildSystemPrompt({
     ...facts,
     // "Today" in the business's own zone: the server runs in UTC, and in
@@ -171,7 +171,6 @@ export async function prepareAssistant(db: Db, accountId: string, contactId: str
       customerName,
       calendar,
       upcoming,
-      defaultService,
     },
   });
   return {
@@ -185,6 +184,7 @@ export async function prepareAssistant(db: Db, accountId: string, contactId: str
     system,
     bookingConfig,
     customerName,
+    staff: facts.terms.staff.one,
   };
 }
 
@@ -207,7 +207,7 @@ export function askFor(a: PreparedAssistant): (turns: ChatTurn[]) => Promise<str
  * real free times and the contact's real appointments but never books,
  * cancels or moves anything; with no contact, "my appointments" is empty.
  */
-export function toolRunner(
+export function contactTools(
   db: Db,
   {
     accountId,
@@ -217,9 +217,9 @@ export function toolRunner(
     customerName,
     dryRun = false,
   }: { accountId: string; conversationId?: string; contactId: string | null; bookingConfig: BookingConfig; customerName: string | null; dryRun?: boolean },
-): (call: ToolCall) => Promise<ToolResult> {
+): { run: (call: ToolCall) => Promise<ToolResult>; load: () => Promise<AiDeps> } {
   let deps: AiDeps | null = null;
-  return async (call) => {
+  const load = async (): Promise<AiDeps> => {
     if (!deps) {
       // loadDeps reads the contact's name only; a missing contact is fine.
       const loaded = await loadDeps({ accountId, contactId: contactId ?? "00000000-0000-0000-0000-000000000000" }, bookingConfig);
@@ -231,7 +231,10 @@ export function toolRunner(
         ? { ...base, book: async () => "ok", own: { list: real.list, confirm: async () => "ok", cancel: async () => "ok", move: async () => "ok" } }
         : { ...base, own: real };
     }
-    const result = await runTool(deps, call);
+    return deps;
+  };
+  const run = async (call: ToolCall): Promise<ToolResult> => {
+    const result = await runTool(await load(), call);
     if (!dryRun && contactId && call.tool === "book" && result.ok) {
       if (call.name && !customerName) {
         // Like the booking assistant: fill in a missing contact name, never overwrite one.
@@ -262,6 +265,31 @@ export function toolRunner(
       }
     }
     return result;
+  };
+  return { run, load };
+}
+
+/** The days that can be booked, in the business's own time zone. */
+export function bookingDays({ timezone, daysAhead }: BookingConfig): BookingDays {
+  const first = localDay(new Date(), timezone);
+  return { first, last: addDays(first, daysAhead - 1) };
+}
+
+/**
+ * The step-by-step booking (flow.ts) for a typed message: from what the
+ * model understood to the next question. A failure only means the model
+ * answers instead.
+ */
+export function guideFor(load: () => Promise<AiDeps>, ctx: FlowContext, lang: Lang): (call: ToolCall) => Promise<FlowReply | null> {
+  return async (call) => {
+    try {
+      const deps = await load();
+      const { pick, notes } = pickFromCall(deps, call, lang);
+      return await nextStep(deps, pick, ctx, notes);
+    } catch (err) {
+      console.error("[ai-chat] booking step failed:", err);
+      return null;
+    }
   };
 }
 
@@ -432,8 +460,33 @@ async function run({ accountId, conversationId, contactId, text, replyId, metaMe
   }
 
   async function answer(assistant: PreparedAssistant) {
+    const tools = contactTools(db, {
+      accountId,
+      conversationId,
+      contactId,
+      bookingConfig: assistant.bookingConfig,
+      customerName: assistant.customerName,
+    });
+    const flowContext: FlowContext = { customerName: assistant.customerName, staff: assistant.staff };
+
+    // A tap on one of our own lists says exactly what it means: no model needed.
+    if (replyId?.startsWith("ai:")) {
+      const tapped = await tools
+        .load()
+        .then((deps) => answerTap(deps, replyId, replyLang(text), flowContext, tools.run))
+        .catch((err) => {
+          console.error("[ai-chat] tap failed, asking the model:", err);
+          return null;
+        });
+      if (tapped) {
+        await sendAsBot(db, accountId, conversationId, tapped.text, tapped.payload);
+        return { replied: true, handedOff: false };
+      }
+    }
+
     let decision;
     let steps;
+    let flow;
     try {
       // "Start new" (migration 071): only what was said after it. Separate
       // read so a database without the column keeps working as before.
@@ -455,11 +508,13 @@ async function run({ accountId, conversationId, contactId, text, replyId, metaMe
       // A tapped time: give the model its doctor and exact start too.
       const last = turns[turns.length - 1];
       if (last.role === "user" && last.content.endsWith(text.trim())) last.content = expandTap(last.content, replyId);
-      ({ decision, steps } = await converse({
+      ({ decision, steps, flow } = await converse({
         ask: askFor(assistant),
         turns,
         lastShown,
-        run: toolRunner(db, { accountId, conversationId, contactId, bookingConfig: assistant.bookingConfig, customerName: assistant.customerName }),
+        days: bookingDays(assistant.bookingConfig),
+        run: tools.run,
+        guide: guideFor(tools.load, flowContext, customerLang(text, lastShown)),
       }));
     } catch (err) {
       console.error("[ai-chat] model call failed:", err);
@@ -467,7 +522,7 @@ async function run({ accountId, conversationId, contactId, text, replyId, metaMe
     }
 
     if (decision.handoff) return handoff(decision.reason);
-    await sendAsBot(db, accountId, conversationId, decision.reply, replyButtons(decision.reply, decision.buttons, steps));
+    await sendAsBot(db, accountId, conversationId, decision.reply, flow ? flow.payload : replyButtons(decision.reply, decision.buttons, steps));
     return { replied: true, handedOff: false };
   }
 }

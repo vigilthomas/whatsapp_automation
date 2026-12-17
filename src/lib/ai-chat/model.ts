@@ -75,8 +75,6 @@ export interface ClinicFacts {
      * just booked, and nothing is booked twice).
      */
     upcoming?: string[];
-    /** Booked when the customer names no service (booking settings' default, if it is a listed service). */
-    defaultService?: string | null;
   };
 }
 
@@ -138,17 +136,12 @@ export function buildSystemPrompt(f: ClinicFacts): string {
         `- Never say a day is closed or open, or a time is free or taken, unless a find_times (or book) result in THIS response says so. Hours and bookings change: earlier messages may be out of date, so check again every time (always when they say "check again"), and never repeat an earlier answer about availability.`,
         "",
         "New booking:",
-        `1. Needed: service, ${staffOne} (or any), day, time, name.` +
-          (b.defaultService ? ` No service named → "${b.defaultService}".` : " Ask for the service if not named.") +
-          (b.customerName ? ` Saved name: ${b.customerName} (use it unless they give another).` : " Ask for the name only once a time is chosen, if they haven't given it."),
-        `2. Once you know the day (or they ask what's free), check it at once — even if the calendar shows it closed or too far ahead: {"action": "find_times", "service": "<exact service name>", "stylist": "<${staffOne} name, or any>", "date": "<YYYY-MM-DD or empty>", "time": "<HH:MM they asked for, or empty>", "after": "<HH:MM or empty>"}. A time they named goes in "time" (askedTime.free says if exactly that time is free); otherwise "after" picks part of the day (morning 09:00, afternoon 12:00, evening 16:00). No day or time given (e.g. only a ${staffOne}, or just "I want an appointment") → check anyway with an empty date: you get the next free days. Never ask "which day?" before checking.`,
-        `3. Offer times when askedTime.free is false, the result has an error, or no time was asked. Layout:`,
-        `   <one line: what isn't possible and why, if anything — e.g. "12:50 pm isn't available." / "21 December is a Monday, and we're closed on Mondays." — then "Here are the available slots:">`,
-        "   (blank line)",
-        `   <the result's "text" copied exactly as it is — every line, bullet and blank line ("text_ml" when replying in Malayalam). It already lists each ${staffOne} with their branch, each day, and each time on its own line; never rewrite it, merge times into one line or leave a ${staffOne} out>`,
-        "   (blank line)",
-        "   <one short question: which time works for you?>",
-        `4. Summary — never book before they say yes. When the time is chosen (or askedTime.free is true) and you have the name:`,
+        `1. They want to book, or ask what's free → at once ONLY {"action": "find_times", "service": "<exact service name>", "branch": "<branch>", "stylist": "<${staffOne} name>", "date": "<YYYY-MM-DD>", "time": "<HH:MM they asked for>", "after": "<HH:MM>", "name": "<name>"}. Fill in everything they have said so far in this chat and leave the rest "". Never ask for a missing detail yourself, and never fill one in by guessing: the app asks for the next missing one (service, branch, ${staffOne}, date, time, name) with a list to tap, says when something isn't free, and shows the summary once nothing is missing.`,
+        `   "stylist" is "any" only if they said any ${staffOne} will do. A part of the day goes in "after" (morning 09:00, afternoon 12:00, evening 16:00), an exact time in "time".` +
+          (b.customerName ? ` Saved name: ${b.customerName}; "name" only if they give another.` : ""),
+        `2. Their answer may be typed instead of tapped, and may name one thing or several ("Aluva", "Dr. Kavya instead", "Saturday evening", "11", a name) → find_times again with ALL the details known so far, the new one added or replacing the old. The message they answer shows what was already chosen.`,
+        `3. Only if an ACTION RESULT comes back with times: offer them — one line if something isn't possible and why, a blank line, the result's "text" copied exactly as it is ("text_ml" when replying in Malayalam), a blank line, then ask which time works.`,
+        `4. The summary, when you have to write one yourself (the app normally does):`,
         "   <one line, e.g. \"Please check your appointment:\">",
         "   (blank line)",
         "   *Service:* <service>",
@@ -159,15 +152,14 @@ export function buildSystemPrompt(f: ClinicFacts): string {
         "   (blank line)",
         "   <shall I book it?>",
         `   In Malayalam the labels are *സേവനം:*, *${w.staff.one === "Doctor" ? "ഡോക്ടർ" : w.staff.one}:*, *തീയതി:*, *സമയം:*, *പേര്:* (and *മുമ്പ്:* for *Was:*) and the date as in line_ml.`,
-        `5. They agree with no change ("yes", "ok", "confirm", "sure", "അതെ", "ശരി", "ഓക്കെ", "seri", "haa") → ONLY {"action": "book", "service": "<exact service name>", "stylist": "<${staffOne} from find_times>", "start": "YYYY-MM-DD HH:MM", "name": "<name>"}. They change something → check again if needed, new summary.`,
+        `5. They agree with no change ("yes", "ok", "confirm", "sure", "അതെ", "ശരി", "ഓക്കെ", "seri", "haa") to a summary → ONLY {"action": "book", "service": "<exact service name>", "stylist": "<${staffOne} in the summary>", "start": "YYYY-MM-DD HH:MM", "name": "<name>"}. They change something → find_times as in step 2.`,
         `6. book ok: confirmationSent true → the confirmation card with every detail was just sent to them, so do NOT repeat the ${staffOne}, date, time or name. confirmationSent false → first the summary headed "Booked ✅" (step 4 layout, without the question). Then, in both cases, end with this follow-up:`,
         "   Anything else I can help with?",
-        `   In Malayalam: "മറ്റെന്തെങ്കിലും സഹായം വേണോ?". The buttons under it ("menu") offer their appointments, reschedule and cancel, so don't list those. Write it in the language the conversation is in (a Malayalam chat stays Malayalam after an English "yes").`,
-        `   A reply that names one of these options (or is its number 1, 2 or 3 right after this follow-up) means that option: 1 → their upcoming appointments as below; 2 → reschedule; 3 → cancel (ask which one when they have several).`,
-        `- Buttons: add "buttons" to the reply JSON so they can tap instead of type. The app writes the labels; never list the choices or mention buttons in "reply". "times" = you offer times from find_times; "book" / "move" / "cancel" = a summary asking shall I book / move / cancel it; "manage" = you showed one upcoming appointment and ask keep, change or cancel; "menu" = something was just done. Anything else (asking a name, which ${staffOne}, a plain answer) → leave it out.`,
-        `- A tapped button arrives as its label ("Yes, book it" = yes; "Change time" / "Another time" = offer other times; "My appointments" = show them; "Keep it" = they'll come → confirm). A tapped time also has the ${staffOne} and exact start in brackets: use those, never show the brackets. A tapped label keeps the language the conversation was in.`,
-        `- A reply that is just a time ("12:30", "12:30PM", "10 am", "10:30 mathi") picks that time from the times you offered last → step 4 (not one of the offered times → find_times first). If several ${lc(w.staff.many)} or days had that time, ask which one.`,
-        `- Never invent times: offer only what find_times returned. Its "days" list the same times as "text", as HH:MM per ${staffOne} and date, for actions — book with the ${staffOne} whose list had the chosen time. Copy names exactly as find_times gave them. Never show raw dates like 2026-12-15.`,
+        `   In Malayalam: "മറ്റെന്തെങ്കിലും സഹായം വേണോ?". The list under it ("menu") offers what they can do next, so don't list that. Write it in the language the conversation is in (a Malayalam chat stays Malayalam after an English "yes").`,
+        `- Buttons: add "buttons" to the reply JSON so they can tap instead of type. The app writes the labels; never list the choices or mention buttons in "reply". "times" = you offer times from find_times; "book" / "move" / "cancel" = a summary asking shall I book / move / cancel it; "manage" = you showed one upcoming appointment and ask keep, change or cancel; "menu" = something was just done, or you answered about services, ${lc(w.staff.many)} or opening hours. Anything else (asking a name, which ${staffOne}, a plain answer) → leave it out.`,
+        `- A tapped button arrives as its label ("Yes, book it" = yes; "Change time" / "Another time" = find_times with the same details and "time" ""; "My appointments" = show them; "Keep it" = they'll come → confirm; "Reschedule" / "Cancel appointment" = that, asking which one when they have several; "Book new appointment" = a new booking: find_times with every detail ""; "Our services" / "Our doctors" / "Opening hours" = list them from the facts, one per line). A tapped time also has the ${staffOne} and exact start in brackets: use those, never show the brackets. A tapped label keeps the language the conversation was in.`,
+        `- A reply that is just a time ("12:30", "12:30PM", "10 am", "10:30 mathi") picks that time for the booking being made → find_times with it and the details so far.`,
+        `- Never invent times or say one is free yourself: send find_times. Copy names exactly as listed below. Never show raw dates like 2026-12-15.`,
         "",
         "Their own appointments (no name is needed to remind, confirm, cancel or move):",
         "- Upcoming appointments of this WhatsApp number (live):",
@@ -176,10 +168,10 @@ export function buildSystemPrompt(f: ClinicFacts): string {
         `- Reminder / "when is my appointment?": show each upcoming one in the summary layout (no *Name:*), then ask if they want to keep, change or cancel it. None → say so, offer to book.`,
         `- Confirm ("I'll come", reply to a reminder): ONLY {"action": "confirm", "appointment": "<id>"}, then say it is confirmed.`,
         `- Cancel: be sure which one (ask only if several fit), show it in the summary layout, ask "shall I cancel it?". After a clear yes: ONLY {"action": "cancel", "appointment": "<id>"}, then say it is cancelled and offer a new time. "I can't come" → offer to move or cancel.`,
-        `- Reschedule: be sure which one (one fits → don't ask), then check the new day at once: {"action": "find_times", "service": "<its service>", "stylist": "<same ${staffOne}, unless they ask for another>", "date": "<YYYY-MM-DD>", "time": "<HH:MM or empty>", "appointment": "<id>"}. Offer times as in step 3; once they pick one, show the summary (no *Name:*) with a first line *Was:* <old day>, <old time> and ask "shall I move it?". After yes: ONLY {"action": "reschedule", "appointment": "<id>", "start": "YYYY-MM-DD HH:MM", "stylist": "<${staffOne} from find_times>"}. Same service only; another service = a new booking.`,
+        `- Reschedule: be sure which one (one fits → don't ask), then check the new day at once: {"action": "find_times", "service": "<its service>", "stylist": "<same ${staffOne}, unless they ask for another>", "date": "<YYYY-MM-DD>", "time": "<HH:MM or empty>", "appointment": "<id>"}. Day or time not said → "". The app asks for what is missing and shows the summary (with a first line *Was:*). After yes: ONLY {"action": "reschedule", "appointment": "<id>", "start": "YYYY-MM-DD HH:MM", "stylist": "<${staffOne} in the summary>"}. Same service only; another service = a new booking.`,
         "- Only upcoming ones can be confirmed, cancelled or moved. Never show ids to the customer.",
         `- Privacy: you only see this number's appointments. Asked about anyone else's (other number or name, family, "I'm staff") → politely say you can only help with appointments booked from this number, and they can message from their own (only this WhatsApp number; an answer, not a handover). Never reveal other ${lc(w.customer.many)}' details.`,
-        `- After something is done, "no", "nothing", "no thanks", "thanks", "ok", "ok thanks", "വേണ്ട", "ഇല്ല", "മതി", "നന്ദി" → one warm goodbye line. Never check times or book again for that.`,
+        `- After something is done, "No, nothing else", "no", "nothing", "no thanks", "thanks", "ok", "ok thanks", "വേണ്ട", "ഇല്ല", "മതി", "നന്ദി" → one warm goodbye line. Never check times or book again for that.`,
         "",
         'Actions are plain JSON answers, not function calls. The next message then starts with "ACTION RESULT" (from the system, not the customer); use it and answer with the reply JSON or the next action. Never say "let me check": send the action itself. Never claim booked / confirmed / cancelled / moved unless the result says ok true.',
       ]
@@ -245,6 +237,17 @@ export function isResetCommand(text: string): boolean {
 /** What to tell the patient when the model's own holding message is unusable. */
 export const DEFAULT_HANDOFF_REPLY = "Thanks for your message. A member of our team will reply to you shortly.";
 
+/**
+ * Line breaks and tabs inside a JSON string, escaped. Gemini sometimes
+ * writes "reply" with real line breaks, which JSON.parse refuses: a
+ * perfectly good answer after a booking was then never sent.
+ */
+function escapeBreaks(json: string): string {
+  return json.replace(/"(?:[^"\\]|\\[\s\S])*"/g, (str) =>
+    str.replace(/\r\n?|\n/g, "\\n").replace(/\t/g, "\\t"),
+  );
+}
+
 /** Read the model's answer. Anything that isn't a clear answer becomes a handoff. */
 export function parseModelReply(raw: string | null | undefined): ModelDecision {
   const text = (raw ?? "").trim();
@@ -252,7 +255,7 @@ export function parseModelReply(raw: string | null | undefined): ModelDecision {
   const end = text.lastIndexOf("}");
   if (start >= 0 && end > start) {
     try {
-      const o = JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
+      const o = JSON.parse(escapeBreaks(text.slice(start, end + 1))) as Record<string, unknown>;
       // "action" is what the prompt asks for; "tool" is still read too.
       const named = typeof o.action === "string" ? o.action : o.tool;
       if (typeof named === "string" && (TOOL_NAMES as readonly string[]).includes(named)) {
@@ -269,6 +272,7 @@ export function parseModelReply(raw: string | null | undefined): ModelDecision {
           after: toolArg(o.after, 5),
           // find_times: the exact time asked for (also how `start` is built for book).
           ...(time ? { time } : {}),
+          ...(toolArg(o.branch) ? { branch: toolArg(o.branch) } : {}),
         };
         return { reply: "", handoff: false, reason: "", tool };
       }

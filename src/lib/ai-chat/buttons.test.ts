@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BUTTON_LABELS, buttonsAsText, confirmedStart, expandTap, isSummary, replyButtons } from "./buttons";
+import { BUTTON_LABELS, buttonsAsText, confirmedStart, expandTap, isAppointmentSummary, isSummary, replyButtons } from "./buttons";
 import type { ConverseStep } from "./conversation";
 import type { ToolCall } from "./booking";
 
@@ -11,8 +11,10 @@ const SUMMARY = "Please check:\n\n*Service:* Consultation\n*Doctor:* Dr. A (Aluv
 
 describe("replyButtons", () => {
   it("has labels WhatsApp accepts in every language", () => {
-    for (const { choose, ...sets } of Object.values(BUTTON_LABELS)) {
-      expect(choose.length).toBeLessThanOrEqual(20);
+    for (const { chooseTime, chooseOption, options, ...sets } of Object.values(BUTTON_LABELS)) {
+      for (const l of [chooseTime, chooseOption]) expect(l.length, l).toBeLessThanOrEqual(20);
+      for (const l of Object.values(options)) expect(l.length, l).toBeLessThanOrEqual(24);
+      expect(new Set(Object.values(options)).size).toBe(9);
       for (const labels of Object.values(sets)) {
         expect(labels).toHaveLength(3);
         expect(new Set(labels).size).toBe(3);
@@ -40,8 +42,20 @@ describe("replyButtons", () => {
   });
 
   it("offers the menu after a booking whatever the model said, and the list when it forgot to say", () => {
-    expect(replyButtons("Anything else?", undefined, [step("book", {})])).toMatchObject({ buttons: [{ title: "My appointments" }, {}, {}] });
+    expect(replyButtons("Anything else?", undefined, [step("book", {})])).toMatchObject({ kind: "list", button_label: "Choose an option" });
     expect(replyButtons("10:00 am is free. Which time?", undefined, [step("find_times", { days: [day("2026-12-15", "Dr. A")] })])).toMatchObject({ kind: "list" });
+  });
+
+  it("offers every option in a list, in the reply's language", () => {
+    const titles = (reply: string, set: "menu" | "manage") => {
+      const p = replyButtons(reply, set, []);
+      return p?.kind === "list" ? p.sections.flatMap((s) => s.rows.map((r) => r.title)) : null;
+    };
+    const more = ["Our services", "Our doctors", "Opening hours", "No, nothing else"];
+    expect(titles("Anything else?", "menu")).toEqual(["Book new appointment", "My appointments", "Reschedule", "Cancel appointment", ...more]);
+    expect(titles("Keep, change or cancel it?", "manage")).toEqual(["Keep it", "Reschedule", "Cancel appointment", "Book new appointment", ...more]);
+    expect(titles("മറ്റെന്തെങ്കിലും സഹായം വേണോ?", "menu")).toHaveLength(8);
+    expect(titles("और कुछ?", "manage")).toHaveLength(8);
   });
 
   it("puts the right yes under a summary shown because the action was refused", () => {
@@ -56,7 +70,9 @@ describe("replyButtons", () => {
   });
 
   it("writes the choices out when buttons can't be sent", () => {
-    expect(buttonsAsText(replyButtons("Anything else?", "menu", [])!)).toBe("Anything else?\n\n• My appointments\n• Reschedule\n• Cancel appointment");
+    expect(buttonsAsText(replyButtons("Anything else?", "menu", [])!)).toBe("Anything else?\n\n• Book new appointment\n• My appointments\n• Reschedule\n• Cancel appointment\n• Our services\n• Our doctors\n• Opening hours\n• No, nothing else");
+    const list = replyButtons("Slots", "times", [step("find_times", { days: [day("2026-12-15", "Dr. A")] })])!;
+    expect(buttonsAsText(list)).toBe("Slots");
   });
 });
 
@@ -65,6 +81,16 @@ describe("expandTap", () => {
     expect(expandTap("10:00 am, Tue 15 Dec", "ai:slot|2026-12-15 10:00|Dr. B")).toBe("10:00 am, Tue 15 Dec (Dr. B, 2026-12-15 10:00)");
     expect(expandTap("Yes, book it", "ai:book:1")).toBe("Yes, book it");
     expect(expandTap("hello", null)).toBe("hello");
+  });
+});
+
+describe("isAppointmentSummary", () => {
+  it("knows an appointment from opening hours and lists", () => {
+    expect(isAppointmentSummary(SUMMARY)).toBe(true);
+    expect(isAppointmentSummary(SUMMARY.replace("11:00 am", "11 am"))).toBe(true);
+    expect(isAppointmentSummary("*സേവനം:* Consultation\n*ഡോക്ടർ:* Dr. A\n*തീയതി:* ഡിസംബർ 15\n*സമയം:* 2:30 pm")).toBe(true);
+    expect(isAppointmentSummary("*Monday:* 10:00–20:00\n*Tuesday:* 10:00 am – 8:00 pm\n*Wednesday:* 10 am to 8 pm\n*Thursday:* 10:00 - 20:00\n*Sunday:* Closed")).toBe(false);
+    expect(isAppointmentSummary("• Consultation: 20 min\n• Root canal: 90 min\n• Dental cleaning: 45 min")).toBe(false);
   });
 });
 

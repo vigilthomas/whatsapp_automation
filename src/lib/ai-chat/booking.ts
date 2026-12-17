@@ -58,6 +58,8 @@ export interface ToolCall {
    * to it, so "is 12:50 free?" is answered by the engine, never guessed.
    */
   time?: string;
+  /** find_times: the branch they named. */
+  branch?: string;
 }
 
 /** One of the sender's own appointments, as the loader returns it. */
@@ -263,7 +265,7 @@ function stylistName(id: string | null, deps: BookingDeps): string | null {
 }
 
 /** Deps whose busy list ignores one appointment — the one being moved. */
-function without(deps: BookingDeps, appointmentId: string): BookingDeps {
+export function without(deps: BookingDeps, appointmentId: string): BookingDeps {
   if (!appointmentId) return deps;
   return { ...deps, busy: async (from, to) => (await deps.busy(from, to)).filter((b: Busy) => b.id !== appointmentId) };
 }
@@ -492,7 +494,7 @@ const CODE_LENGTH = 8;
 const codeOf = (id: string) => id.slice(0, CODE_LENGTH);
 
 /** The own appointment a code (or full id) points at; null when none or ambiguous. */
-function findOwn(list: readonly OwnAppointment[], ref: string): OwnAppointment | null {
+export function findOwn(list: readonly OwnAppointment[], ref: string): OwnAppointment | null {
   const r = ref.trim().toLowerCase();
   if (!r) return null;
   const exact = list.find((a) => a.id.toLowerCase() === r);
@@ -502,7 +504,7 @@ function findOwn(list: readonly OwnAppointment[], ref: string): OwnAppointment |
   return hits.length === 1 ? hits[0] : null;
 }
 
-const isUpcoming = (a: OwnAppointment, now: Date) => ACTIVE.has(a.status) && Date.parse(a.starts_at) > now.getTime();
+export const isUpcoming = (a: OwnAppointment, now: Date) => ACTIVE.has(a.status) && Date.parse(a.starts_at) > now.getTime();
 
 const NOT_YOURS =
   "That is not one of this customer's upcoming appointments. Only use an id from the my_appointments result for this chat.";

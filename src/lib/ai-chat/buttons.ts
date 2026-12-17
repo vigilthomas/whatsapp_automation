@@ -5,8 +5,8 @@
 // JSON); the labels and the times come from here, never from the model:
 //   times  — a WhatsApp list of the free times just looked up
 //   book / move / cancel — yes, change, no under a summary
-//   manage — keep, move or cancel under an appointment shown
-//   menu   — what next, after something is done
+//   manage — a list under an appointment shown: keep, move, cancel, more
+//   menu   — a list of what next, after something is done
 //
 // A tap comes back through the webhook as an ordinary message whose text
 // is the label, so typing still works and the model needs nothing new.
@@ -29,7 +29,7 @@ export function isButtonSet(v: unknown): v is ButtonSet {
   return typeof v === "string" && (BUTTON_SETS as readonly string[]).includes(v);
 }
 
-type Lang = "en" | "ml" | "hi";
+export type Lang = "en" | "ml" | "hi";
 
 /** The reply's script decides the labels; Manglish/Hinglish gets English ones. */
 export function replyLang(text: string): Lang {
@@ -37,31 +37,83 @@ export function replyLang(text: string): Lang {
   return /[\u0900-\u097F]/.test(text) ? "hi" : "en";
 }
 
-/** At most 3 per set, 20 characters each (Meta's limits; checked in the tests). */
-export const BUTTON_LABELS: Record<Lang, Record<Exclude<ButtonSet, "times">, string[]> & { choose: string }> = {
+/** What can be picked from the options list. */
+type OptionKey = "keep" | "book" | "mine" | "move" | "cancel" | "services" | "doctors" | "hours" | "done";
+
+/**
+ * The two menus are lists, not buttons: WhatsApp allows three buttons, and
+ * these offer more. The quick yes / no questions stay as buttons.
+ */
+const OPTION_LISTS: Record<"manage" | "menu", OptionKey[]> = {
+  manage: ["keep", "move", "cancel", "book", "services", "doctors", "hours", "done"],
+  menu: ["book", "mine", "move", "cancel", "services", "doctors", "hours", "done"],
+};
+
+interface Labels {
+  book: string[];
+  move: string[];
+  cancel: string[];
+  /** The buttons that open the lists. */
+  chooseTime: string;
+  chooseOption: string;
+  options: Record<OptionKey, string>;
+}
+
+/** Buttons: at most 3 per set, 20 characters each; options 24 (Meta's limits; checked in the tests). */
+export const BUTTON_LABELS: Record<Lang, Labels> = {
   en: {
     book: ["Yes, book it", "Change time", "No, thanks"],
     move: ["Yes, move it", "Another time", "Keep it as it is"],
     cancel: ["Yes, cancel it", "Reschedule instead", "No, keep it"],
-    manage: ["Keep it", "Reschedule", "Cancel appointment"],
-    menu: ["My appointments", "Reschedule", "Cancel appointment"],
-    choose: "Choose a time",
+    chooseTime: "Choose a time",
+    chooseOption: "Choose an option",
+    options: {
+      keep: "Keep it",
+      book: "Book new appointment",
+      mine: "My appointments",
+      move: "Reschedule",
+      cancel: "Cancel appointment",
+      services: "Our services",
+      doctors: "Our doctors",
+      hours: "Opening hours",
+      done: "No, nothing else",
+    },
   },
   ml: {
     book: ["അതെ, ബുക്ക് ചെയ്യൂ", "സമയം മാറ്റണം", "വേണ്ട"],
     move: ["അതെ, മാറ്റൂ", "വേറെ സമയം", "മാറ്റേണ്ട"],
     cancel: ["അതെ, റദ്ദാക്കൂ", "സമയം മാറ്റണം", "റദ്ദാക്കേണ്ട"],
-    manage: ["ഞാൻ വരും", "സമയം മാറ്റണം", "റദ്ദാക്കണം"],
-    menu: ["എന്റെ ബുക്കിംഗ്", "സമയം മാറ്റണം", "റദ്ദാക്കണം"],
-    choose: "സമയം തിരഞ്ഞെടുക്കൂ",
+    chooseTime: "സമയം തിരഞ്ഞെടുക്കൂ",
+    chooseOption: "തിരഞ്ഞെടുക്കൂ",
+    options: {
+      keep: "ഞാൻ വരും",
+      book: "പുതിയ ബുക്കിംഗ്",
+      mine: "എന്റെ ബുക്കിംഗ്",
+      move: "സമയം മാറ്റണം",
+      cancel: "റദ്ദാക്കണം",
+      services: "സേവനങ്ങൾ",
+      doctors: "ഡോക്ടർമാർ",
+      hours: "പ്രവർത്തന സമയം",
+      done: "ഇല്ല, ഒന്നും വേണ്ട",
+    },
   },
   hi: {
     book: ["हाँ, बुक करें", "समय बदलें", "नहीं"],
     move: ["हाँ, बदलें", "दूसरा समय", "वही रहने दें"],
     cancel: ["हाँ, रद्द करें", "समय बदलें", "रद्द न करें"],
-    manage: ["मैं आऊँगा/आऊँगी", "समय बदलें", "रद्द करें"],
-    menu: ["मेरी बुकिंग", "समय बदलें", "रद्द करें"],
-    choose: "समय चुनें",
+    chooseTime: "समय चुनें",
+    chooseOption: "विकल्प चुनें",
+    options: {
+      keep: "मैं आऊँगा/आऊँगी",
+      book: "नई बुकिंग",
+      mine: "मेरी बुकिंग",
+      move: "समय बदलें",
+      cancel: "रद्द करें",
+      services: "हमारी सेवाएँ",
+      doctors: "हमारे डॉक्टर",
+      hours: "खुलने का समय",
+      done: "नहीं, बस इतना ही",
+    },
   },
 };
 
@@ -86,7 +138,7 @@ const clock = (hhmm: string) => {
 };
 
 /** "Tue 15 Dec" in the reply's language. */
-function shortDay(date: string, lang: Lang): string {
+export function shortDay(date: string, lang: Lang): string {
   const locale = { en: "en-GB", ml: "ml-IN", hi: "hi-IN" }[lang];
   const parts = new Intl.DateTimeFormat(locale, { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).formatToParts(
     new Date(`${date}T12:00:00Z`),
@@ -96,7 +148,7 @@ function shortDay(date: string, lang: Lang): string {
 }
 
 const SLOT = "ai:slot|";
-const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+export const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 
 function timeSections(days: readonly OfferedDay[], lang: Lang): InteractiveListSection[] {
   // Ten rows in all: one from each day in turn, so no doctor or day is left out.
@@ -124,6 +176,16 @@ function timeSections(days: readonly OfferedDay[], lang: Lang): InteractiveListS
     .filter((s) => s.rows.length);
 }
 
+/**
+ * The language to answer a typed message in when the app writes the answer:
+ * the message's own script; a word or two in English letters ("11 am",
+ * "Arjun") keeps the language of the message it answers.
+ */
+export function customerLang(text: string, answering: string): Lang {
+  const own = replyLang(text);
+  return own === "en" && text.trim().split(/\s+/).length <= 3 ? replyLang(answering) : own;
+}
+
 /** What the model asked for, or what the turn's own actions make certain. */
 function buttonSet(reply: string, asked: ButtonSet | undefined, steps: readonly ConverseStep[]): ButtonSet | null {
   const last = steps[steps.length - 1];
@@ -138,21 +200,37 @@ function buttonSet(reply: string, asked: ButtonSet | undefined, steps: readonly 
   return offeredDays(steps).some((d) => d.times.some((t) => reply.includes(clock(t)))) ? "times" : null;
 }
 
+/** "Choose an option": everything the customer can do next. */
+export function optionsList(body: string, set: keyof typeof OPTION_LISTS, lang: Lang): InteractiveMessagePayload {
+  const labels = BUTTON_LABELS[lang];
+  return {
+    kind: "list",
+    body,
+    button_label: labels.chooseOption,
+    sections: [{ rows: OPTION_LISTS[set].map((key) => ({ id: `ai:${set}:${key}`, title: labels.options[key] })) }],
+  };
+}
+
 /** The reply as a WhatsApp button or list message; null → send it as text. */
 export function replyButtons(reply: string, asked: ButtonSet | undefined, steps: readonly ConverseStep[]): InteractiveMessagePayload | null {
   const set = buttonSet(reply, asked, steps);
   if (!set) return null;
-  const lang = replyLang(reply);
-  const payload: InteractiveMessagePayload =
-    set === "times"
-      ? { kind: "list", body: reply, button_label: BUTTON_LABELS[lang].choose, sections: timeSections(offeredDays(steps), lang) }
-      : { kind: "buttons", body: reply, buttons: BUTTON_LABELS[lang][set].map((title, i) => ({ id: `ai:${set}:${i + 1}`, title })) };
+  const labels = BUTTON_LABELS[replyLang(reply)];
+  let payload: InteractiveMessagePayload;
+  if (set === "times") {
+    payload = { kind: "list", body: reply, button_label: labels.chooseTime, sections: timeSections(offeredDays(steps), replyLang(reply)) };
+  } else if (set === "menu" || set === "manage") {
+    payload = optionsList(reply, set, replyLang(reply));
+  } else {
+    payload = { kind: "buttons", body: reply, buttons: labels[set].map((title, i) => ({ id: `ai:${set}:${i + 1}`, title })) };
+  }
   return validateInteractivePayload(payload).ok ? payload : null;
 }
 
 /** The same message without buttons: the choices become bullet lines (times are already in the text). */
 export function buttonsAsText(payload: InteractiveMessagePayload): string {
-  return payload.kind === "list" ? payload.body : [payload.body, "", ...payload.buttons.map((b) => `• ${b.title}`)].join("\n");
+  const choices = payload.kind === "list" ? payload.sections.flatMap((x) => x.rows).filter((row) => !row.id.startsWith(SLOT)) : payload.buttons;
+  return choices.length ? [payload.body, "", ...choices.map((c) => `• ${c.title}`)].join("\n") : payload.body;
 }
 
 /** A tapped time with its doctor and exact start, for the model; any other message unchanged. */
@@ -172,9 +250,24 @@ export function isSummary(text: string): boolean {
   return (text.match(/^[ \t•◦*\-]*[^\n:\d]{1,40}:\*?[ \t]*\S/gmu) ?? []).length >= 3;
 }
 
-/** The buttons that ASK to cancel. The yes comes after, so these never cancel by themselves. */
-const CANCEL_REQUESTS = new Set(Object.values(BUTTON_LABELS).flatMap((l) => [l.manage[2], l.menu[2]]));
+/**
+ * A summary of an appointment: it also has a clock time. Opening hours
+ * ("Monday: 10:00–20:00") and a price or service list have labelled lines
+ * too, and a "cancel" typed after those must not cancel anything unseen.
+ */
+export function isAppointmentSummary(text: string): boolean {
+  const range = /\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?\s*(?:–|—|-|to)\s*\d{1,2}(?:[:.]\d{2}|\s*[ap]\.?m)/i;
+  const lines = asciiDigits(text).split("\n").filter((l) => !range.test(l)).join("\n");
+  return isSummary(lines) && /\d{1,2}[:.]\d{2}(?!\d)|\d\s*[ap]\.?m|\d\s*(?:മണി|बजे)/i.test(lines);
+}
+
+/** The choices that ASK to cancel. The yes comes after, so these never cancel by themselves. */
+const CANCEL_REQUESTS = new Set(Object.values(BUTTON_LABELS).map((l) => l.options.cancel));
 export const isCancelRequest = (text: string) => CANCEL_REQUESTS.has(text.trim());
+
+/** "No, nothing else": the customer is done, so the answer is a goodbye with nothing more to tap. */
+const DONE = new Set(Object.values(BUTTON_LABELS).map((l) => l.options.done));
+export const isDone = (text: string) => DONE.has(text.trim());
 
 /** Malayalam and Devanagari digits as 0–9. */
 const asciiDigits = (s: string) =>

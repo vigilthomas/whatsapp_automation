@@ -14,7 +14,8 @@
 // ============================================================
 
 import type { ToolCall, ToolResult } from "./booking";
-import { confirmedStart, isCancelRequest, isSummary } from "./buttons";
+import { confirmedStart, isAppointmentSummary, isCancelRequest, isDone } from "./buttons";
+import type { FlowReply } from "./flow";
 import { DEFAULT_HANDOFF_REPLY, MAX_REPLY, parseModelReply, type ChatTurn, type ModelDecision } from "./model";
 
 /**
@@ -50,6 +51,27 @@ const GUARDED: ReadonlySet<ToolCall["tool"]> = new Set(["find_times", "book", "c
  */
 const NEEDS_SUMMARY: ReadonlySet<ToolCall["tool"]> = new Set(["book", "reschedule"]);
 
+/** The first and last day that can be booked, as YYYY-MM-DD. */
+export interface BookingDays {
+  first: string;
+  last: string;
+}
+
+/**
+ * The model sometimes writes an old year ("24 december" → 2024-12-24),
+ * which read as a day long past. A past date whose day and month fall
+ * inside the bookable days means that day; any other date stays as it is,
+ * so yesterday is still "already passed".
+ */
+function rightYear(day: string, { first, last }: BookingDays): string {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(day) || day.slice(0, 10) >= first) return day;
+  for (const end of [first, last]) {
+    const fixed = end.slice(0, 4) + day.slice(4);
+    if (fixed.slice(0, 10) >= first && fixed.slice(0, 10) <= last) return fixed;
+  }
+  return day;
+}
+
 /** Actions allowed while answering one inbound message. */
 export const MAX_TOOL_ROUNDS = 4;
 
@@ -68,12 +90,20 @@ export async function converse({
   ask,
   turns,
   run,
+  guide,
   lastShown,
+  days,
 }: {
   ask: (turns: ChatTurn[]) => Promise<string>;
   /** The history; actions and their results are appended to it. */
   turns: ChatTurn[];
   run: (call: ToolCall) => Promise<ToolResult>;
+  /**
+   * The step-by-step booking (flow.ts): given what the model understood,
+   * the next question or the summary, sent as it is. null, or left out:
+   * the action runs and the model writes the answer.
+   */
+  guide?: (call: ToolCall) => Promise<FlowReply | null>;
   /**
    * The one message the customer is answering. A turn joins consecutive
    * messages, and the confirmation card ("Time: … Service: … Token: …")
@@ -81,12 +111,15 @@ export async function converse({
    * Default: the whole previous turn.
    */
   lastShown?: string;
-}): Promise<{ decision: ModelDecision; steps: ConverseStep[] }> {
+  /** The bookable days, to put right a date the model gave an old year. */
+  days?: BookingDays;
+}): Promise<{ decision: ModelDecision; steps: ConverseStep[]; flow?: FlowReply }> {
   const steps: ConverseStep[] = [];
   let retried = false;
   // The customer's newest message (consecutive messages are joined by newlines).
   const lastUser = [...turns].reverse().find((t) => t.role === "user")?.content.split("\n").pop() ?? "";
-  const declined = isDeclineOnly(lastUser);
+  const done = isDone(lastUser);
+  const declined = done || isDeclineOnly(lastUser);
   // What that message answers. Read now: the loop appends its own turns.
   const before = turns[turns.length - 2];
   const shown = lastShown ?? (before?.role === "assistant" ? before.content : "");
@@ -118,19 +151,30 @@ export async function converse({
         steps,
       };
     }
-    const call = decision.tool;
+    const asked = decision.tool;
+    const call = days ? { ...asked, date: rightYear(asked.date, days), start: rightYear(asked.start, days) } : asked;
+    const unseen = NEEDS_SUMMARY.has(call.tool) && !confirmedStart(shown, call.start);
+    if (guide && !declined && (call.tool === "find_times" || unseen)) {
+      // Booking something they haven't seen yet: show that summary first.
+      const [date = "", time = ""] = unseen ? call.start.trim().split(/[ T]/) : [call.date, call.time];
+      const flow = await guide({ ...call, date, time, appointment: call.tool === "book" ? "" : call.appointment });
+      if (flow) {
+        steps.push({ call, result: { ok: true, next: flow.step } });
+        return { decision: { reply: flow.text, handoff: false, reason: "" }, steps, flow };
+      }
+    }
     const result: ToolResult =
       declined && GUARDED.has(call.tool)
         ? {
             ok: false,
             error: `Not done: their last message only says "${lastUser.trim()}" — that is not a request to book, check, confirm, cancel or move anything. Take no action; just answer it (after something was done: a warm goodbye; after a summary: ask what they would like to change).`,
           }
-        : NEEDS_SUMMARY.has(call.tool) && !confirmedStart(shown, call.start)
+        : unseen
           ? {
               ok: false,
               error: `Nothing saved yet: they haven't confirmed a summary with this date and time. Reply now with the summary (each detail on its own labelled line, with the date and the time like 12:30 pm), ask "shall I ${call.tool === "book" ? "book" : "move"} it?", and run ${call.tool} only after they agree. If you don't know the time is free, run find_times first.`,
             }
-          : call.tool === "cancel" && (!isSummary(shown) || isCancelRequest(lastUser))
+          : call.tool === "cancel" && (!isAppointmentSummary(shown) || isCancelRequest(lastUser))
             ? {
                 ok: false,
                 error: `Not cancelled yet: show that appointment as a summary (each detail on its own labelled line), ask "shall I cancel it?", and run cancel only after they say yes.`,
@@ -143,7 +187,8 @@ export async function converse({
     );
     decision = await next();
   }
-  return { decision, steps };
+  // They just said they need nothing else: no more choices under the goodbye.
+  return { decision: done ? { ...decision, buttons: undefined } : decision, steps };
 }
 
 /** The call's arguments without empty ones, as the model wrote them. */

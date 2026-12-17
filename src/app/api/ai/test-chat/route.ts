@@ -3,7 +3,8 @@ import { toErrorResponse } from '@/lib/auth/account'
 import { requirePermission } from '@/lib/auth/permission-guard'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
-import { askFor, prepareAssistant, toolRunner } from '@/lib/ai-chat/runner'
+import { askFor, contactTools, bookingDays, guideFor, prepareAssistant } from '@/lib/ai-chat/runner'
+import { buttonsAsText, customerLang } from '@/lib/ai-chat/buttons'
 import { converse } from '@/lib/ai-chat/conversation'
 import type { ChatTurn } from '@/lib/ai-chat/model'
 import { AiProviderError } from '@/lib/ai-chat/provider'
@@ -66,19 +67,25 @@ export async function POST(request: Request) {
     if (!assistant) {
       return NextResponse.json({ error: 'Turn the AI assistant on and save a key first' }, { status: 409 })
     }
-    const { decision, steps } = await converse({
+    const { run, load } = contactTools(db, {
+      accountId: ctx.accountId,
+      contactId,
+      bookingConfig: assistant.bookingConfig,
+      customerName: assistant.customerName,
+      dryRun: true,
+    })
+    const typed = turns[turns.length - 1].content
+    const answering = turns[turns.length - 2]?.content ?? ''
+    const { decision, steps, flow } = await converse({
       ask: askFor(assistant),
       turns,
-      run: toolRunner(db, {
-        accountId: ctx.accountId,
-        contactId,
-        bookingConfig: assistant.bookingConfig,
-        customerName: assistant.customerName,
-        dryRun: true,
-      }),
+      run,
+      days: bookingDays(assistant.bookingConfig),
+      guide: guideFor(load, { customerName: assistant.customerName, staff: assistant.staff }, customerLang(typed, answering)),
     })
     return NextResponse.json({
-      reply: decision.reply,
+      // No lists to tap here: the choices are written out.
+      reply: flow?.payload ? buttonsAsText(flow.payload) : decision.reply,
       handoff: decision.handoff,
       reason: decision.handoff ? decision.reason : '',
       steps: steps.map(({ call, result }) => {
