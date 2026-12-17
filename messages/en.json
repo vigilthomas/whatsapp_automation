@@ -1,4 +1,8 @@
 {
+  "UpdateNotice": {
+    "message": "A new version is available.",
+    "refresh": "Refresh"
+  },
   "LoginPage": {
     "titleAccept": "Sign in to accept",
     "titleWelcome": "Welcome back",

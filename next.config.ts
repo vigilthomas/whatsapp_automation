@@ -63,7 +63,18 @@ const SECURITY_HEADERS = [
   },
 ] as const;
 
+/**
+ * One id per production build, so an open tab can tell that the server was
+ * updated (src/lib/app-version.ts). Kept in process.env because the build
+ * loads this file again in its worker processes, and they must all agree.
+ * Dev stays "dev": restarting the dev server isn't an update.
+ */
+process.env.APP_BUILD_ID ||= process.env.NODE_ENV === "production" ? Date.now().toString(36) : "dev";
+
 const nextConfig: NextConfig = {
+  // Written into the browser and server code at build time.
+  env: { APP_BUILD_ID: process.env.APP_BUILD_ID },
+
   // Emit a self-contained server bundle (.next/standalone) so the
   // Docker image can run without node_modules or the Next CLI.
   // Harmless outside Docker: `next start` keeps working as before.

@@ -1,4 +1,8 @@
 {
+  "UpdateNotice": {
+    "message": "새 버전이 있습니다.",
+    "refresh": "새로고침"
+  },
   "LoginPage": {
     "titleAccept": "로그인하여 수락하기",
     "titleWelcome": "다시 오신 것을 환영합니다",

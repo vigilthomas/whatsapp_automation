@@ -8,6 +8,7 @@ import { moduleForPath } from "@/lib/auth/module-access";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
 import { MobileNav } from "@/components/layout/mobile-nav";
+import { UpdateNotice } from "@/components/layout/update-notice";
 import { AccountAccessAlert } from "@/components/layout/account-access-alert";
 import { PresenceHeartbeat } from "@/components/presence/presence-heartbeat";
 import { ConfirmProvider } from "@/components/ui/confirm-dialog";
@@ -77,6 +78,7 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
       <PresenceHeartbeat />
       <Sidebar open={sidebarOpen} onClose={closeSidebar} />
       <div className="flex flex-1 flex-col overflow-hidden">
+        <UpdateNotice />
         <Header onOpenSidebar={() => setSidebarOpen(true)} />
         {/* Thinner horizontal padding on mobile so cards have room to breathe. */}
         {/* Bottom padding on mobile clears the fixed tab bar. Desktop
