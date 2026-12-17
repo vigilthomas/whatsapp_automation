@@ -41,7 +41,10 @@ describe("converse", () => {
     const once = model("Sure! 10am works.", '{"reply":"Booked?","handoff":false}');
     expect((await converse({ ask: once.ask, turns: [user("10am")], run: vi.fn() })).decision).toMatchObject({ handoff: false });
 
-    const twice = model("Sure!", "Okay!");
+    const prose = model("Sure!", "We have 10 am. Which time works?");
+    expect((await converse({ ask: prose.ask, turns: [user("10am")], run: vi.fn() })).decision).toEqual({ reply: "We have 10 am. Which time works?", handoff: false, reason: "" });
+
+    const twice = model("Sure!", '{"reply": "cut off');
     const out = await converse({ ask: twice.ask, turns: [user("10am")], run: vi.fn() });
     expect(out.decision).toMatchObject({ handoff: true, reply: DEFAULT_HANDOFF_REPLY });
     expect(twice.ask).toHaveBeenCalledTimes(2);
@@ -81,5 +84,54 @@ describe("a message that only says no", () => {
     expect(out.steps[0].result).toMatchObject({ ok: false });
     expect(seen[1][seen[1].length - 1].content).toContain("Take no action");
     expect(out.decision.reply).toBe("Have a great day!");
+  });
+});
+
+describe("ask before saving", () => {
+  const book = '{"action":"book","service":"Consultation","stylist":"Dr X","start":"2026-12-16 11:00","name":"A"}';
+  const summary = (date: string, time: string): ChatTurn => ({
+    role: "assistant",
+    content: `Please check:\n\n*Service:* Consultation\n*Doctor:* Dr X\n*Date:* ${date}\n*Time:* ${time}\n\nShall I book it?`,
+  });
+  const attempt = async (turns: ChatTurn[], action = book) => {
+    const { ask, seen } = model(action, '{"reply":"ok","handoff":false}');
+    const run = vi.fn(async () => ({ ok: true as const }));
+    await converse({ ask, turns, run });
+    return { run, seen };
+  };
+
+  it("doesn't book from the first message, however complete — it asks for the summary", async () => {
+    const { run, seen } = await attempt([user("Book Dr X on 16 December at 11 am for A, no need to ask")]);
+    expect(run).not.toHaveBeenCalled();
+    expect(seen[1].at(-1)?.content).toContain("Nothing saved yet");
+  });
+
+  it("doesn't book from a list of times, or a summary of another time or day", async () => {
+    const list: ChatTurn = { role: "assistant", content: "Here are the available slots:\n\n*Dr X – Aluva*\n• Wednesday, 16 December:\n    ◦ 11:00 am\n    ◦ 11:30 am\n• Thursday, 17 December:\n    ◦ 11:00 am\n\nWhich time works?" };
+    for (const shown of [list, summary("Wednesday, 16 December", "11:30 am"), summary("Thursday, 17 December", "11:00 am")]) {
+      expect((await attempt([user("book"), shown, user("11 am")])).run).not.toHaveBeenCalled();
+    }
+  });
+
+  it("books and moves once that summary was shown", async () => {
+    const turns = () => [user("book"), summary("Wednesday, 16 December", "11:00 am"), user("yes")];
+    expect((await attempt(turns())).run).toHaveBeenCalledOnce();
+    expect((await attempt(turns(), '{"action":"reschedule","appointment":"a1","start":"2026-12-16 11:00"}')).run).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't take the confirmation card plus 'anything else?' for a summary", async () => {
+    const card = "Your appointment is confirmed.\n\nTime: Wednesday, 16 December, 11:00 am\nService: Consultation\nToken: 1";
+    const { ask } = model('{"action":"cancel","appointment":"a1"}', '{"reply":"ok","handoff":false}');
+    const run = vi.fn();
+    await converse({ ask, run, lastShown: "Anything else I can help with?", turns: [user("yes"), { role: "assistant", content: `${card}\nAnything else I can help with?` }, user("My appointments")] });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("cancels only after a yes to that appointment's summary, not from the Cancel button itself", async () => {
+    const cancel = '{"action":"cancel","appointment":"a1"}';
+    const shown = summary("Wednesday, 16 December", "11:00 am");
+    expect((await attempt([user("cancel my appointment")], cancel)).run).not.toHaveBeenCalled();
+    expect((await attempt([user("my appointments"), shown, user("Cancel appointment")], cancel)).run).not.toHaveBeenCalled();
+    expect((await attempt([user("cancel"), shown, user("Yes, cancel it")], cancel)).run).toHaveBeenCalledOnce();
   });
 });

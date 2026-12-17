@@ -8,7 +8,8 @@
 //     dropped entirely;
 //   - on an open day the bookable window is the overlap of both sets of
 //     hours (the later opening, the earlier closing). No overlap = closed.
-// Clinic hours are read in the assistant's own time zone, the clinic's
+// The step between times is the clinic's too, so WhatsApp and the staff
+// form offer the same ones. Clinic hours are read in the assistant's own time zone, the clinic's
 // local time either way.
 // ============================================================
 
@@ -32,5 +33,5 @@ export function withClinic(config: BookingConfig, clinic: ClinicSettings, days: 
     const c = closureOn(clinic, d);
     return !!c && c.kind !== "weekly"; // weekly days off are already in `hours`
   });
-  return { ...config, hours, closedDays: [...(config.closedDays ?? []), ...closedDays] };
+  return { ...config, slotMinutes: clinic.slotMinutes, hours, closedDays: [...(config.closedDays ?? []), ...closedDays] };
 }

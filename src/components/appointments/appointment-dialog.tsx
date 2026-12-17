@@ -30,7 +30,7 @@ import {
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { avatarColor, initialsOf } from "@/components/dashboard/clinic-widgets";
 import { DEFAULT_CLINIC_SETTINGS, closureOn, hoursOn, parseClinicSettings, type ClinicSettings } from "@/lib/clinic/settings";
-import { dynamicStarts, hhmm } from "@/lib/booking/schedule";
+import { dynamicStarts, hhmm, shortestVisit } from "@/lib/booking/schedule";
 import { sanitizeSearch } from "@/lib/search/sanitize";
 
 type PatientPick = { id: string; name: string | null; phone: string };
@@ -108,9 +108,6 @@ interface ServiceRecord {
   duration_min: number;
   buffer_min: number;
 }
-
-/** Step between offered times when nothing is in the way. */
-const SLOT_GAP_MIN = 30;
 
 interface Props {
   draft: AppointmentDraft | null;
@@ -308,10 +305,10 @@ export function AppointmentDialog({ draft, onClose, onSaved, doctors, branches, 
   }, []);
   const dateInStrip = strip.some((s) => s.key === form?.date);
 
-  // Dynamic times (same rules as the booking assistant, schedule.ts): every
-  // 30 min, but straight after the chosen doctor's previous booking plus
-  // half of each service's buffer. Without a doctor there's nothing to
-  // work around, so it's the plain 30-minute grid.
+  // Dynamic times (same rules as the booking assistant, schedule.ts): a
+  // plain grid (Settings → Clinic, time between appointments) while the
+  // chosen doctor's day is empty, then fitted around their bookings and
+  // each service's buffer. Without a doctor there's nothing to work around.
   const slots = useMemo(() => {
     if (!form) return [];
     const fmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -331,8 +328,9 @@ export function AppointmentDialog({ draft, onClose, onSaved, doctors, branches, 
       close: window.close,
       durationMin: form.durationMin,
       bufferMin: bufferOf(form.service),
-      gapMin: SLOT_GAP_MIN,
+      gapMin: clinic.slotMinutes,
       blocks,
+      minUseMin: shortestVisit(services),
     });
     const now = Date.now();
     return starts.map((m) => {
@@ -378,12 +376,33 @@ export function AppointmentDialog({ draft, onClose, onSaved, doctors, branches, 
     }
     const end = new Date(start.getTime() + form.durationMin * 60000);
 
+    // Everything about to be saved, not just who and when: a wrong doctor
+    // or branch is as easy to miss as a wrong time.
+    const branchId = form.branch_id ?? doctorBranchHint;
+    const details: [string, string][] = [
+      [t("patient"), form.contact.name?.trim() || form.contact.phone],
+      [t("service"), form.service.trim()],
+      [t("doctor"), String(doctors.find((d) => d.id === form.doctor_id)?.name ?? "")],
+      [t("branch"), String(branches.find((b) => b.id === branchId)?.name ?? "")],
+      [t("date"), new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(start)],
+      [t("time"), new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(start)],
+      [t("duration"), durationLabel(form.durationMin)],
+    ];
     const ok = await confirm({
       title: form.id ? t("confirmSaveTitle") : t("confirmCreateTitle"),
-      description: t("confirmSaveDesc", {
-        patient: form.contact.name?.trim() || form.contact.phone,
-        when: new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(start),
-      }),
+      // Spans: the dialog's description is a <p>.
+      description: (
+        <span className="mt-1 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
+          {details
+            .filter(([, value]) => value)
+            .map(([label, value]) => (
+              <span key={label} className="contents">
+                <span>{label}</span>
+                <span className="font-medium break-words text-foreground">{value}</span>
+              </span>
+            ))}
+        </span>
+      ),
       confirmLabel: form.id ? t("save") : t("create"),
     });
     if (!ok) return;

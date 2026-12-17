@@ -2,8 +2,8 @@
 // Free-slot finder for the booking assistant — pure, no I/O.
 //
 // Opening hours are in the clinic's time zone; everything else is UTC
-// instants. A slot is a start time on the slot grid (opening time +
-// n × slotMinutes) whose whole service duration fits before closing,
+// instants. A slot is a start time from schedule.ts (a plain grid on an
+// empty day, fitted around the bookings otherwise) whose whole service duration fits before closing,
 // is at least `minNotice` away, and doesn't overlap any of the doctor's
 // existing (not cancelled) appointments.
 // ============================================================
@@ -98,9 +98,9 @@ const overlaps = (aStart: number, aEnd: number, bStart: number, bEnd: number) =>
 /**
  * Free slots on one day for a service of `durationMin` with `bufferMin`.
  *
- * Times follow the dynamic rules in schedule.ts: a gap of
- * `config.slotMinutes` when nothing is in the way, otherwise straight
- * after the doctor's previous booking plus half of each buffer.
+ * Times follow the dynamic rules in schedule.ts: every
+ * `config.slotMinutes` while the doctor's day is empty, otherwise fitted
+ * right after and right before the bookings, plus half of each buffer.
  *
  * `doctorIds` are the doctors that may take it (one chosen doctor, or
  * every doctor for "any doctor"); `away` are times a doctor is out that
@@ -119,6 +119,7 @@ export function freeSlots({
   durationFor = {},
   busy,
   now,
+  minUseMin,
 }: {
   config: BookingConfig;
   day: string;
@@ -130,6 +131,8 @@ export function freeSlots({
   away?: readonly { doctorId: string; start: number; end: number }[];
   busy: readonly Busy[];
   now: Date;
+  /** Shortest visit a gap is worth keeping for (schedule.ts). */
+  minUseMin?: number;
 }): Slot[] {
   const hours = config.hours[weekdayOf(day)];
   if (!hours.open || config.closedDays?.includes(day)) return [];
@@ -144,6 +147,7 @@ export function freeSlots({
     bufferMin,
     gapMin: config.slotMinutes,
     earliest,
+    minUseMin,
   };
   const at = (m: number, minutes = durationMin) => {
     const start = zonedInstant(day, Math.round(m), tz);

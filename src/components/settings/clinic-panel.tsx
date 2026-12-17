@@ -10,7 +10,8 @@
  * fieldset, so every control here is read-only automatically.
  *
  * The appointment dialog and the WhatsApp booking assistant follow what is
- * saved here (no slots on a closed day, only times inside the hours).
+ * saved here (no slots on a closed day, only times inside the hours, and
+ * the step between times on a day with no bookings).
  */
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -19,6 +20,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { SectionCard } from "@/components/ui/section-card";
 import { DateInput, TimeInput } from "@/components/ui/date-time-input";
@@ -26,6 +28,7 @@ import { useConfirm } from "@/components/ui/confirm-dialog";
 import {
   CLINIC_LIMITS,
   DEFAULT_CLINIC_SETTINGS,
+  SLOT_MINUTE_OPTIONS,
   WEEKDAYS,
   minutesOf,
   parseClinicSettings,
@@ -89,6 +92,9 @@ export function ClinicPanel() {
     }));
 
   const badDays = WEEKDAYS.filter((w) => draft.hours[w].open && minutesOf(draft.hours[w].end) <= minutesOf(draft.hours[w].start));
+
+  // A value saved outside the usual choices stays selectable.
+  const slotChoices = [...new Set<number>([...SLOT_MINUTE_OPTIONS, saved.slotMinutes])].sort((a, b) => a - b);
 
   async function save() {
     if (badDays.length) {
@@ -199,6 +205,22 @@ export function ClinicPanel() {
                 );
               })}
             </ul>
+          </SectionCard>
+
+          <SectionCard title={t("slotMinutes")}>
+            <p className="text-xs text-muted-foreground">{t("slotMinutesHint")}</p>
+            <NativeSelect
+              value={draft.slotMinutes}
+              onChange={(e) => setDraft((d) => ({ ...d, slotMinutes: Number(e.target.value) }))}
+              aria-label={t("slotMinutes")}
+              className="w-40"
+            >
+              {slotChoices.map((n) => (
+                <option key={n} value={n}>
+                  {t("minutes", { count: n })}
+                </option>
+              ))}
+            </NativeSelect>
           </SectionCard>
 
           <SectionCard

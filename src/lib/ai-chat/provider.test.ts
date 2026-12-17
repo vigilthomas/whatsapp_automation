@@ -93,17 +93,49 @@ describe("complete (OpenAI-compatible providers)", () => {
     expect(JSON.parse(String(init.body)).response_format).toEqual({ type: "json_object" });
   });
 
+  it("asks again when the provider is overloaded, then tries the sibling model", async () => {
+    vi.useFakeTimers();
+    try {
+      const busy = () => new Response(JSON.stringify([{ error: { code: 503, message: "high demand" } }]), { status: 503 });
+      const answer = () => new Response(JSON.stringify({ choices: [{ message: { content: "hi" } }] }), { status: 200 });
+      const ask = async (fetchMock: ReturnType<typeof vi.fn>) => {
+        vi.stubGlobal("fetch", fetchMock);
+        const out = complete({ provider: "gemini", model: "gemini-3.5-flash-lite", apiKey: "k", system: "s", turns: [] });
+        await vi.runAllTimersAsync();
+        expect(await out).toBe("hi");
+        return fetchMock.mock.calls.map((c) => JSON.parse(String((c[1] as RequestInit).body)).model);
+      };
+      const lite = "gemini-3.5-flash-lite";
+      expect(await ask(vi.fn().mockImplementationOnce(async () => busy()).mockImplementation(async () => answer()))).toEqual([lite, lite]);
+      expect(
+        await ask(vi.fn(async (_u: string, init: RequestInit) => (JSON.parse(String(init.body)).model === lite ? busy() : answer()))),
+      ).toEqual([lite, lite, lite, "gemini-3.5-flash"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("calls Gemini at Google's OpenAI-compatible address with the key and JSON mode", async () => {
     const fetchMock = ok('{"reply":"hi"}');
     vi.stubGlobal("fetch", fetchMock);
-    const out = await complete({ provider: "gemini", model: "gemini-2.5-flash", apiKey: "AIza_x", system: "s", turns: [{ role: "user", content: "q" }] });
+    const out = await complete({ provider: "gemini", model: "gemini-3.5-flash-lite", apiKey: "AIza_x", system: "s", turns: [{ role: "user", content: "q" }] });
     expect(out).toBe('{"reply":"hi"}');
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer AIza_x");
     const body = JSON.parse(String(init.body));
-    expect(body.model).toBe("gemini-2.5-flash");
+    expect(body.model).toBe("gemini-3.5-flash-lite");
     expect(body.response_format).toEqual({ type: "json_object" });
+  });
+
+  it("reads Gemini's error from its one-item array", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify([{ error: { code: 404, message: "This model is no longer available to new users." } }]), { status: 404 })),
+    );
+    await expect(complete({ provider: "gemini", model: "x", apiKey: "k", system: "s", turns: [] })).rejects.toThrow(
+      "Gemini 404: This model is no longer available to new users.",
+    );
   });
 
   it("calls NVIDIA without JSON mode", async () => {

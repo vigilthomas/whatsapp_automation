@@ -106,6 +106,12 @@ function createClinicFixture(initialOwn: OwnAppointment[] = [], initialBusy: Bus
   return { deps, ownList };
 }
 
+/** The summary a customer says yes to; converse() books or moves nothing without it. */
+const summary = (date: string, time: string): ChatTurn => ({
+  role: "assistant",
+  content: `Please check your appointment:\n\n*Service:* Consultation\n*Doctor:* Dr. X\n*Date:* ${date}\n*Time:* ${time}\n\nShall I book it?`,
+});
+
 function scriptedModel(responses: string[]) {
   const queue = [...responses];
   return async (_turns: ChatTurn[]) => queue.shift() ?? '{"reply":"Done","handoff":false}';
@@ -138,6 +144,8 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
         { role: "user", content: "I need a Consultation tomorrow morning." },
         { role: "assistant", content: t1.decision.reply },
         { role: "user", content: "10 am please, my name is Arjun." },
+        summary("Tuesday, 25 November", "10:00 am"),
+        { role: "user", content: "yes" },
       ],
       run,
     });
@@ -178,7 +186,7 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
         '{"action":"book","service":"Dental Cleaning","stylist":"Dr. Rahul Nair","start":"2025-11-25 16:00","name":"Priya"}',
         '{"reply":"Booked Dental Cleaning with Dr. Rahul Nair for Tue 25 Nov at 4:00 pm.","handoff":false}',
       ]),
-      turns: [{ role: "user", content: "Yes, confirm" }],
+      turns: [{ role: "user", content: "Dental Cleaning, name is Priya" }, summary("Tuesday, 25 November", "4:00 pm"), { role: "user", content: "Yes, confirm" }],
       run,
     });
     expect(t3.decision.handoff).toBe(false);
@@ -211,7 +219,7 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
         '{"action":"book","service":"Consultation","stylist":"Dr. Anjali Menon","start":"2025-11-25 10:30","name":"Kiran"}',
         '{"reply":"Kiran, naale 10:30 am-nu Dr. Anjali Menon-ude koode Consultation book cheythittundu.","handoff":false}',
       ]),
-      turns: [{ role: "user", content: "10:30 mathi, peru Kiran" }],
+      turns: [{ role: "user", content: "10:30 mathi, peru Kiran" }, summary("Tuesday, 25 November", "10:30 am"), { role: "user", content: "seri" }],
       run,
     });
     expect(t2.decision.handoff).toBe(false);
@@ -239,7 +247,14 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
         '{"action":"reschedule","appointment":"aaaa1111","start":"2025-11-26 14:30","stylist":"Dr. Anjali Menon"}',
         '{"reply":"മറ്റന്നാൾ (Nov 26) ഉച്ചയ്ക്ക് 2:30 pm-ലേക്ക് അപ്പോയിന്റ്മെന്റ് മാറ്റിയിട്ടുണ്ട്.","handoff":false}',
       ]),
-      turns: [{ role: "user", content: "എന്റെ അപ്പോയിന്റ്മെന്റ് മറ്റന്നാൾ ഉച്ചയ്ക്ക് 2:30-ലേക്ക് മാറ്റാമോ?" }],
+      turns: [
+        { role: "user", content: "എന്റെ അപ്പോയിന്റ്മെന്റ് മറ്റന്നാൾ ഉച്ചയ്ക്ക് 2:30-ലേക്ക് മാറ്റാമോ?" },
+        {
+          role: "assistant",
+          content: "*മുമ്പ്:* നവംബർ 25, ചൊവ്വാഴ്ച, 10:00 am\n*സേവനം:* Consultation\n*ഡോക്ടർ:* Dr. Anjali Menon\n*തീയതി:* നവംബർ 26, ബുധനാഴ്ച\n*സമയം:* 2:30 pm\n\nമാറ്റട്ടെ?",
+        },
+        { role: "user", content: "അതെ, മാറ്റൂ" },
+      ],
       run,
     });
     expect(out.decision.handoff).toBe(false);
@@ -277,7 +292,11 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
         '{"action":"cancel","appointment":"22222222"}',
         '{"reply":"Thu 27 Nov-ലെ Dental Cleaning അപ്പോയിന്റ്മെന്റ് റദ്ദാക്കിയിട്ടുണ്ട്.","handoff":false}',
       ]),
-      turns: [{ role: "user", content: "എന്റെ Dental Cleaning appointment cancel ചെയ്യണം" }],
+      turns: [
+        { role: "user", content: "എന്റെ Dental Cleaning appointment cancel ചെയ്യണം" },
+        summary("Thursday, 27 November", "11:00 am"),
+        { role: "user", content: "അതെ" },
+      ],
       run,
     });
     expect(out.decision.handoff).toBe(false);
@@ -331,7 +350,7 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
   it("includes Malayalam/Manglish & reminder/confirm instructions in the system prompt", () => {
     const prompt = buildSystemPrompt({
       clinicName: "Dr. 32 Dental",
-      clinic: {
+      clinic: { slotMinutes: 30,
         hours: {
           "0": { open: false, start: "09:00", end: "18:00" },
           "1": { open: true, start: "09:00", end: "18:00" },
@@ -400,6 +419,7 @@ describe("AI chat assistant — all-info vs few-info booking messages", () => {
       turns: [
         { role: "user", content: msg },
         { role: "assistant", content: t1.decision.reply },
+        summary("Monday, 21 December", "12:50 pm"),
         { role: "user", content: "Yes, please book it." },
       ],
       run,
@@ -515,7 +535,7 @@ describe("AI chat assistant — all-info vs few-info booking messages", () => {
         '{"action":"book","service":"Consultation","stylist":"Dr. Rohan Mathew","start":"2026-12-09 10:00","name":"Vigil Thomas"}',
         '{"reply":"Booked Consultation with Dr. Rohan Mathew on Wed 9 Dec at 10:00 am for Vigil Thomas.","handoff":false}',
       ]),
-      turns: [{ role: "user", content: "Tomorrow at 10:00 am please" }],
+      turns: [{ role: "user", content: "Tomorrow at 10:00 am please" }, summary("Wednesday, 9 December", "10:00 am"), { role: "user", content: "yes" }],
       run,
     });
     expect(dn3.decision.handoff).toBe(false);

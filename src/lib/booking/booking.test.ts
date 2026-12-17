@@ -230,8 +230,8 @@ describe("customising the conversation", () => {
 
 describe("dynamic times with buffers, doctor services and leaves", () => {
   it("starts the next visit right after a booking, then steps by the gap", () => {
-    // 45 min visit booked 9:00–9:45, nothing else: 9:45, 10:15, 10:45…
-    const starts = dynamicStarts({ open: 540, close: 720, durationMin: 45, bufferMin: 0, gapMin: 30, blocks: [{ start: 540, end: 585, bufferMin: 0 }] });
+    // 45 min visit booked 9:00–9:45, nothing else: 9:45, 10:15, 10:45… (30 min visits exist to fill the gaps)
+    const starts = dynamicStarts({ open: 540, close: 720, durationMin: 45, bufferMin: 0, gapMin: 30, minUseMin: 30, blocks: [{ start: 540, end: 585, bufferMin: 0 }] });
     expect(starts.slice(0, 3).map(hhmm)).toEqual(["09:45", "10:15", "10:45"]);
   });
 
@@ -242,6 +242,58 @@ describe("dynamic times with buffers, doctor services and leaves", () => {
     // A later booking pushes times that would run into it (plus buffers) past it.
     const around = dynamicStarts({ open: 540, close: 720, durationMin: 30, bufferMin: 0, gapMin: 30, blocks: [{ start: 600, end: 630, bufferMin: 20 }] });
     expect(around.map(hhmm).slice(0, 3)).toEqual(["09:00", "10:40", "11:10"]);
+  });
+
+  describe("a day at the clinic (10:00–20:00, root canal 90+15, cleaning 45+10, consultation 20+5)", () => {
+    const at = (h: number, m = 0) => h * 60 + m;
+    const day = { open: at(10), close: at(20), minUseMin: 25 };
+    const consult = { durationMin: 20, bufferMin: 5 };
+    const cleaning = { durationMin: 45, bufferMin: 10 };
+    const first = (n: number, input: Parameters<typeof dynamicStarts>[0]) => dynamicStarts(input).slice(0, n).map(hhmm);
+
+    it("uses the clinic's step while the day is empty", () => {
+      expect(first(3, { ...day, ...cleaning, gapMin: 30, blocks: [] })).toEqual(["10:00", "10:30", "11:00"]);
+      expect(first(3, { ...day, ...cleaning, gapMin: 45, blocks: [] })).toEqual(["10:00", "10:45", "11:30"]);
+    });
+
+    it("follows a booking, on a round 5 minutes", () => {
+      const blocks = [{ start: at(10), end: at(10, 45), bufferMin: 10 }];
+      expect(first(2, { ...day, ...cleaning, gapMin: 30, blocks })).toEqual(["10:55", "11:25"]);
+      expect(first(2, { ...day, ...consult, gapMin: 30, blocks })).toEqual(["10:55", "11:25"]);
+    });
+
+    it("never offers a visit that runs into the next booking, but fills the gap with one that fits", () => {
+      const blocks = [{ start: at(10, 30), end: at(10, 50), bufferMin: 5 }];
+      expect(first(1, { ...day, ...cleaning, gapMin: 30, blocks })).toEqual(["11:00"]);
+      expect(first(2, { ...day, ...consult, gapMin: 30, blocks })).toEqual(["10:00", "10:55"]);
+    });
+
+    it("offers the time ending right before a booking instead of stranding a short gap", () => {
+      // Booked 12:00–12:20. Stepping alone gives 11:00, which strands 10 min; 11:05 doesn't.
+      const blocks = [{ start: at(12), end: at(12, 20), bufferMin: 5 }];
+      expect(first(4, { ...day, ...cleaning, gapMin: 30, blocks })).toEqual(["10:00", "10:30", "11:05", "12:30"]);
+    });
+
+    it("never overlaps a booking or its buffers, whatever the day looks like", () => {
+      for (let seed = 1; seed <= 300; seed++) {
+        const r = (n: number, k: number) => (seed * 7919 + k * 104729 + seed * k * 31) % n;
+        const blocks = [0, 1, 2].map((k) => {
+          const start = at(9, 30) + r(600, k);
+          return { start, end: start + 20 + r(90, k + 3), bufferMin: r(4, k + 6) * 5 };
+        });
+        const input = { ...day, durationMin: 20 + r(80, 9), bufferMin: r(4, 10) * 5, gapMin: [15, 30, 45][r(3, 11)], blocks, earliest: at(10) + r(200, 12) };
+        const starts = dynamicStarts(input);
+        expect([...new Set(starts)].sort((a, b) => a - b)).toEqual(starts);
+        for (const m of starts) {
+          expect(m).toBeGreaterThanOrEqual(Math.max(day.open, input.earliest));
+          expect(m + input.durationMin).toBeLessThanOrEqual(day.close);
+          for (const b of blocks) {
+            const keep = (b.bufferMin + input.bufferMin) / 2;
+            expect(m + input.durationMin + keep <= b.start || m >= b.end + keep).toBe(true);
+          }
+        }
+      }
+    });
   });
 
   it("offers only the doctors linked to a service, skips doctors on leave, and mentions the buffer", async () => {

@@ -42,6 +42,9 @@ export async function assertRefsInAccount(
 }
 
 /** Statuses that no longer hold their time slot. */
+/** SQLSTATE the database uses to refuse an overlapping booking (migration 073). */
+export const DOUBLE_BOOKED = '23P01'
+
 const FREE_STATUSES = ['cancelled'] as const
 
 /**
@@ -57,8 +60,8 @@ const FREE_STATUSES = ['cancelled'] as const
  * slot-grid nicety, not something the server enforces.
  *
  * Not race-proof on its own: two requests in the same instant can both
- * pass. A Postgres exclusion constraint would close that; it isn't added
- * yet because existing data may already overlap.
+ * pass. Migration 073's trigger closes that: it refuses the second save
+ * with DOUBLE_BOOKED.
  */
 export async function findOverlap(
   admin: ReturnType<typeof supabaseAdmin>,

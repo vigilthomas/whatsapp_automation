@@ -3,7 +3,7 @@ import { toErrorResponse } from '@/lib/auth/account'
 import { requirePermission } from '@/lib/auth/permission-guard'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { validateAppointmentInput } from '@/lib/appointments/model'
-import { APPOINTMENT_SELECT, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
+import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
 import { OUT_OF_SCOPE_MESSAGE, rowInScope, scopeFilter } from '@/lib/auth/data-scope'
 
 // Appointments — GET lists a time window (the calendar's visible week,
@@ -94,6 +94,10 @@ export async function POST(request: Request) {
     .insert({ ...result.values, account_id: ctx.accountId, created_by: ctx.userId })
     .select(APPOINTMENT_SELECT)
     .single()
+  // Someone took it between the check above and this save.
+  if (error?.code === DOUBLE_BOOKED) {
+    return overlapResponse({ starts_at: String(v.starts_at), ends_at: String(v.ends_at) })
+  }
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json({ appointment: data }, { status: 201 })
 }

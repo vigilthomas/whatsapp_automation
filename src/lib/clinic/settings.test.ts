@@ -14,6 +14,13 @@ describe("parseClinicSettings", () => {
     expect(parseClinicSettings("junk")).toEqual(DEFAULT_CLINIC_SETTINGS);
   });
 
+  it("keeps the time between appointments within limits", () => {
+    expect(parseClinicSettings({}).slotMinutes).toBe(30);
+    expect(parseClinicSettings({ slotMinutes: 45 }).slotMinutes).toBe(45);
+    expect(parseClinicSettings({ slotMinutes: 1 }).slotMinutes).toBe(5);
+    expect(parseClinicSettings({ slotMinutes: "45" }).slotMinutes).toBe(30);
+  });
+
   it("keeps good hours, defaults bad ones, and closes a day that ends before it starts", () => {
     const s = parseClinicSettings({
       hours: {
@@ -90,6 +97,7 @@ describe("withClinic (booking assistant)", async () => {
       holidays: [{ date: "2026-11-25", name: "Founders' day", yearly: false }],
     });
     const out = withClinic(DEFAULT_CONFIG, clinic, ["2026-11-24", "2026-11-25"]);
+    expect(withClinic(DEFAULT_CONFIG, { ...clinic, slotMinutes: 45 }, []).slotMinutes).toBe(45);
     expect(out.hours[1]).toEqual({ open: true, start: "10:00", end: "18:00" });
     expect(out.hours[2].open).toBe(false);
     expect(out.closedDays).toEqual(["2026-11-25"]);

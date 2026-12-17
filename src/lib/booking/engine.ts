@@ -20,6 +20,7 @@
 // webhook can tell our taps from a Flow's.
 // ============================================================
 
+import { shortestVisit } from "./schedule";
 import { fillTemplate, minutesOf, type BookingConfig, type StepId } from "./settings";
 import {
   addDays,
@@ -322,6 +323,7 @@ export async function slotsByDay(state: BookingState, deps: BookingDeps, days: s
         away: awayOn(day, deps),
         busy,
         now: deps.now,
+        minUseMin: shortestVisit(deps.services),
       }),
     );
   }

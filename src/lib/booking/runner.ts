@@ -21,6 +21,7 @@ import { matchesKeyword, parseBookingConfig, withVocabulary } from "./settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
 import { addDays, isFree, localDay, type Busy } from "./slots";
 import { withClinic } from "./clinic";
+import { DOUBLE_BOOKED } from "@/lib/appointments/server";
 import { parseClinicSettings } from "@/lib/clinic/settings";
 
 /** A conversation left this long is forgotten; the next message starts fresh. */
@@ -241,6 +242,7 @@ export async function loadDeps(
         source: "whatsapp",
         notes: b.notes,
       });
+      if (error?.code === DOUBLE_BOOKED) return "taken"; // another booking won the race
       if (error) throw error;
       return "ok";
     },

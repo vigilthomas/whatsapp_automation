@@ -12,6 +12,9 @@
 //                same month and day (e.g. 25 Dec), otherwise just that date
 //   closures     a one-off closed period, from → to inclusive (renovation,
 //                staff training, a long weekend)
+//   slotMinutes  minutes between the times offered on a day with no
+//                bookings; once a day has bookings the times fit around
+//                them instead (booking/schedule.ts)
 //
 // Who follows them:
 //   - Add appointment (appointment-dialog.tsx): no slots on a closed day,
@@ -52,9 +55,14 @@ export interface ClinicSettings {
   hours: Record<Weekday, DayHours>;
   holidays: Holiday[];
   closures: Closure[];
+  slotMinutes: number;
 }
 
+/** Choices offered in Settings → Clinic. */
+export const SLOT_MINUTE_OPTIONS = [10, 15, 20, 30, 45, 60, 90, 120] as const;
+
 export const CLINIC_LIMITS = {
+  slotMinutes: { min: 5, max: 240 },
   holidays: 100,
   closures: 100,
   nameLength: 80,
@@ -67,6 +75,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   hours: { 0: day(false), 1: day(true), 2: day(true), 3: day(true), 4: day(true), 5: day(true), 6: day(true) },
   holidays: [],
   closures: [],
+  slotMinutes: 30,
 };
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -120,7 +129,13 @@ export function parseClinicSettings(raw: unknown): ClinicSettings {
   }
   closures.sort((a, b) => a.from.localeCompare(b.from));
 
-  return { hours, holidays, closures };
+  const { min, max } = CLINIC_LIMITS.slotMinutes;
+  const slotMinutes =
+    typeof o.slotMinutes === "number" && Number.isFinite(o.slotMinutes)
+      ? Math.min(max, Math.max(min, Math.round(o.slotMinutes)))
+      : DEFAULT_CLINIC_SETTINGS.slotMinutes;
+
+  return { hours, holidays, closures, slotMinutes };
 }
 
 /** Weekday of a yyyy-mm-dd calendar day (no time zone involved). */

@@ -3,7 +3,7 @@ import { toErrorResponse } from '@/lib/auth/account'
 import { requirePermission } from '@/lib/auth/permission-guard'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { validateAppointmentInput } from '@/lib/appointments/model'
-import { APPOINTMENT_SELECT, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
+import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
 import { OUT_OF_SCOPE_MESSAGE, rowInScope, scopeFilter, type ScopeFilter } from '@/lib/auth/data-scope'
 import type { PermissionContext } from '@/lib/auth/permission-guard'
 
@@ -99,6 +99,10 @@ export async function PATCH(request: Request, { params }: Params) {
     .eq('account_id', ctx.accountId)
     .select(APPOINTMENT_SELECT)
     .maybeSingle()
+  // Someone took it between the check above and this save.
+  if (error?.code === DOUBLE_BOOKED) {
+    return overlapResponse({ starts_at: String(next.starts_at), ends_at: String(next.ends_at) })
+  }
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   return NextResponse.json({ appointment: data })

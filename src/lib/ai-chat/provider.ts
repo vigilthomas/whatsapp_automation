@@ -34,13 +34,16 @@ export const PROVIDERS: Record<AiProvider, ProviderInfo> = {
   anthropic: { model: "claude-haiku-5-5", baseUrl: "https://api.anthropic.com", needsKey: true, jsonMode: false, timeoutMs: 20_000 },
   openai: { model: "gpt-4o-mini", baseUrl: "https://api.openai.com", needsKey: true, jsonMode: true, timeoutMs: 20_000 },
   // Google's OpenAI-compatible endpoint (key from aistudio.google.com).
+  // flash-lite answers a booking turn in ~2–5 s; gemini-2.5-* is closed
+  // to new keys (404 "no longer available to new users").
   gemini: {
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash-lite",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     chatPath: "/chat/completions",
     needsKey: true,
     jsonMode: true,
-    timeoutMs: 30_000,
+    // Room for the fallback model (gemini-3.5-flash thinks for 10–35 s).
+    timeoutMs: 45_000,
   },
   groq: { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai", needsKey: true, jsonMode: true, timeoutMs: 20_000 },
   // Not every NVIDIA-hosted model accepts response_format; the prompt
@@ -114,6 +117,15 @@ const MAX_RATE_RETRIES = 3;
 const MAX_RETRY_WAIT_MS = 60_000;
 
 /**
+ * Pauses before asking an overloaded provider again (500/502/503/504 —
+ * Gemini: "currently experiencing high demand"). Those spikes pass in
+ * seconds, and giving up at once left the customer with no reply. After
+ * the last one the sibling model below is tried.
+ */
+const OVERLOAD_WAITS_MS = [1_000, 3_000];
+const isOverloaded = (status: number) => [500, 502, 503, 504].includes(status);
+
+/**
  * Groq counts the per-day token cap (free tier: 200,000) per model, and a
  * reply is two or three calls of ~4,500 tokens — so one model runs out
  * after a few dozen customer messages, and every chat after that went
@@ -124,8 +136,8 @@ const MAX_RETRY_WAIT_MS = 60_000;
 export const RATE_LIMIT_FALLBACK: Partial<Record<AiProvider, Record<string, string>>> = {
   // Gemini's free tier also counts requests per model per day.
   gemini: {
-    "gemini-2.5-flash": "gemini-2.5-flash-lite",
-    "gemini-2.5-flash-lite": "gemini-2.5-flash",
+    "gemini-3.5-flash-lite": "gemini-3.5-flash",
+    "gemini-3.5-flash": "gemini-3.5-flash-lite",
   },
   groq: {
     "openai/gpt-oss-120b": "openai/gpt-oss-20b",
@@ -235,7 +247,9 @@ export async function complete({
           messages: [{ role: "system", content: system }, ...turns],
         }),
       });
-      const data = (await res.json().catch(() => null)) as {
+      // Gemini wraps its errors in a one-item array: [{"error": {...}}].
+      const raw: unknown = await res.json().catch(() => null);
+      const data = (Array.isArray(raw) ? raw[0] : raw) as {
         choices?: { message?: { content?: string } }[];
         error?: { message?: string; code?: string; failed_generation?: string } | string;
       } | null;
@@ -255,11 +269,16 @@ export async function complete({
         await new Promise((r) => setTimeout(r, wait + 250));
         attempt = await once(jsonMode);
       }
-      // Still limited (a per-day cap): switch to the sibling model for the
-      // rest of this call, once.
+      for (const wait of OVERLOAD_WAITS_MS) {
+        if (!isOverloaded(attempt.res.status)) break;
+        await new Promise((r) => setTimeout(r, wait));
+        attempt = await once(jsonMode);
+      }
+      // Still limited (a per-day cap) or overloaded: switch to the sibling
+      // model for the rest of this call, once.
       const fallback = RATE_LIMIT_FALLBACK[provider]?.[activeModel];
-      if (attempt.res.status === 429 && fallback && activeModel === model) {
-        console.warn(`[ai-chat] ${model} rate limited; answering with ${fallback}`);
+      if ((attempt.res.status === 429 || isOverloaded(attempt.res.status)) && fallback && activeModel === model) {
+        console.warn(`[ai-chat] ${model} unavailable (${attempt.res.status}); answering with ${fallback}`);
         activeModel = fallback;
         attempt = await once(jsonMode);
       }

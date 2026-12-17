@@ -34,6 +34,7 @@ import { resolveTerms, type Terms } from "@/lib/vocabulary";
 
 import { WEEKDAYS, type ClinicSettings } from "@/lib/clinic/settings";
 import { TOOL_NAMES, type ToolCall, type ToolName } from "./booking";
+import { isButtonSet, type ButtonSet } from "./buttons";
 
 export type AiMode = "bot" | "human";
 
@@ -160,12 +161,11 @@ export function buildSystemPrompt(f: ClinicFacts): string {
         `   In Malayalam the labels are *സേവനം:*, *${w.staff.one === "Doctor" ? "ഡോക്ടർ" : w.staff.one}:*, *തീയതി:*, *സമയം:*, *പേര്:* (and *മുമ്പ്:* for *Was:*) and the date as in line_ml.`,
         `5. They agree with no change ("yes", "ok", "confirm", "sure", "അതെ", "ശരി", "ഓക്കെ", "seri", "haa") → ONLY {"action": "book", "service": "<exact service name>", "stylist": "<${staffOne} from find_times>", "start": "YYYY-MM-DD HH:MM", "name": "<name>"}. They change something → check again if needed, new summary.`,
         `6. book ok: confirmationSent true → the confirmation card with every detail was just sent to them, so do NOT repeat the ${staffOne}, date, time or name. confirmationSent false → first the summary headed "Booked ✅" (step 4 layout, without the question). Then, in both cases, end with this follow-up:`,
-        "   Anything else I can help with? You can:",
-        "   • See your upcoming appointments",
-        "   • Reschedule an appointment",
-        "   • Cancel an appointment",
-        `   In Malayalam: "മറ്റെന്തെങ്കിലും സഹായം വേണോ? നിങ്ങൾക്ക്:" / "• വരാനിരിക്കുന്ന അപ്പോയിന്റ്മെന്റുകൾ കാണാം" / "• അപ്പോയിന്റ്മെന്റ് മാറ്റാം" / "• അപ്പോയിന്റ്മെന്റ് റദ്ദാക്കാം". Write it in the language the conversation is in (a Malayalam chat stays Malayalam after an English "yes").`,
+        "   Anything else I can help with?",
+        `   In Malayalam: "മറ്റെന്തെങ്കിലും സഹായം വേണോ?". The buttons under it ("menu") offer their appointments, reschedule and cancel, so don't list those. Write it in the language the conversation is in (a Malayalam chat stays Malayalam after an English "yes").`,
         `   A reply that names one of these options (or is its number 1, 2 or 3 right after this follow-up) means that option: 1 → their upcoming appointments as below; 2 → reschedule; 3 → cancel (ask which one when they have several).`,
+        `- Buttons: add "buttons" to the reply JSON so they can tap instead of type. The app writes the labels; never list the choices or mention buttons in "reply". "times" = you offer times from find_times; "book" / "move" / "cancel" = a summary asking shall I book / move / cancel it; "manage" = you showed one upcoming appointment and ask keep, change or cancel; "menu" = something was just done. Anything else (asking a name, which ${staffOne}, a plain answer) → leave it out.`,
+        `- A tapped button arrives as its label ("Yes, book it" = yes; "Change time" / "Another time" = offer other times; "My appointments" = show them; "Keep it" = they'll come → confirm). A tapped time also has the ${staffOne} and exact start in brackets: use those, never show the brackets. A tapped label keeps the language the conversation was in.`,
         `- A reply that is just a time ("12:30", "12:30PM", "10 am", "10:30 mathi") picks that time from the times you offered last → step 4 (not one of the offered times → find_times first). If several ${lc(w.staff.many)} or days had that time, ask which one.`,
         `- Never invent times: offer only what find_times returned. Its "days" list the same times as "text", as HH:MM per ${staffOne} and date, for actions — book with the ${staffOne} whose list had the chosen time. Copy names exactly as find_times gave them. Never show raw dates like 2026-12-15.`,
         "",
@@ -196,7 +196,7 @@ export function buildSystemPrompt(f: ClinicFacts): string {
     `- Hand over ONLY when you truly can't answer from the facts or with the actions above. Answering, offering times, asking a question back, or politely refusing (for privacy) are answers, not handovers.`,
     ...bookingRules,
     "",
-    'Respond with ONLY a JSON object: {"reply": string, "handoff": boolean, "reason": string}' + (b ? ", or one booking action as above." : "."),
+    'Respond with ONLY a JSON object: {"reply": string, "handoff": boolean, "reason": string' + (b ? ', "buttons": string (optional)}, or one booking action as above.' : "}."),
     `- handoff false: "reply" answers the ${customer}.`,
     `- handoff true: "reason" says briefly, for staff, what the ${customer} needs (no automatic holding message is sent to the ${customer}).`,
     "",
@@ -219,6 +219,8 @@ export interface ModelDecision {
   handoff: boolean;
   /** For staff, on handoff. */
   reason: string;
+  /** The tappable choices that fit the reply (buttons.ts). */
+  buttons?: ButtonSet;
   /** A booking tool the model wants run before it answers. */
   tool?: ToolCall;
   /** The answer wasn't usable JSON — worth asking the model once more before handing over. */
@@ -274,7 +276,11 @@ export function parseModelReply(raw: string | null | undefined): ModelDecision {
       const reason = typeof o.reason === "string" ? o.reason.trim().slice(0, 500) : "";
       // A handoff always sends the one fixed message, never the model's own wording.
       if (o.handoff === true) return { reply: DEFAULT_HANDOFF_REPLY, handoff: true, reason: reason || "The assistant couldn't answer." };
-      if (o.handoff === false && reply) return { reply, handoff: false, reason: "" };
+      // "handoff" left out of an otherwise clear reply means no handoff:
+      // treating it as unreadable left the customer without an answer.
+      if ((o.handoff === false || o.handoff === undefined) && reply) {
+        return { reply, handoff: false, reason: "", ...(isButtonSet(o.buttons) ? { buttons: o.buttons } : {}) };
+      }
     } catch {
       // fall through: not JSON
     }

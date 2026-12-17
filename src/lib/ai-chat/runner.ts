@@ -43,12 +43,14 @@
 
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { decrypt } from "@/lib/whatsapp/encryption";
-import { sendMessageToConversation } from "@/lib/whatsapp/send-message";
+import { SendMessageError, sendMessageToConversation } from "@/lib/whatsapp/send-message";
+import type { InteractiveMessagePayload } from "@/lib/whatsapp/interactive";
 import { sendTypingIndicator } from "@/lib/whatsapp/meta-api";
 import { fillTemplateParams, suggestTemplateValues } from "@/lib/whatsapp/template-autofill";
 import { loadAutofillContext } from "@/lib/whatsapp/template-autofill-server";
 import { templateVariables } from "@/lib/whatsapp/template-validators";
 import type { MessageTemplate } from "@/types";
+import { DOUBLE_BOOKED } from "@/lib/appointments/server";
 import { parseClinicSettings } from "@/lib/clinic/settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
 import { RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, toTurns, type ChatTurn } from "./model";
@@ -64,6 +66,7 @@ import {
   type ToolResult,
 } from "./booking";
 import { converse } from "./conversation";
+import { buttonsAsText, expandTap, replyButtons } from "./buttons";
 import { loadDeps } from "@/lib/booking/runner";
 import { parseBookingConfig, type BookingConfig } from "@/lib/booking/settings";
 import { withClinic } from "@/lib/booking/clinic";
@@ -85,6 +88,8 @@ export interface AiInbound {
   contactId: string;
   /** Empty for media-only messages. */
   text: string;
+  /** The tapped button's or list row's id, when the message is a tap. */
+  replyId?: string | null;
   /** Meta's id of the inbound message, for the "typing…" indicator. */
   metaMessageId?: string;
 }
@@ -368,13 +373,14 @@ function ownBookings(db: Db, accountId: string, contactId: string, deps: Pick<Ai
         .in("status", active)
         .gt("starts_at", new Date().toISOString())
         .select("id");
+      if (error?.code === DOUBLE_BOOKED) return "taken"; // another booking won the race
       if (error) throw error;
       return data?.length ? "ok" : "gone";
     },
   };
 }
 
-async function run({ accountId, conversationId, contactId, text, metaMessageId }: AiInbound) {
+async function run({ accountId, conversationId, contactId, text, replyId, metaMessageId }: AiInbound) {
   const db = supabaseAdmin();
   const none = { replied: false, handedOff: false };
 
@@ -427,6 +433,7 @@ async function run({ accountId, conversationId, contactId, text, metaMessageId }
 
   async function answer(assistant: PreparedAssistant) {
     let decision;
+    let steps;
     try {
       // "Start new" (migration 071): only what was said after it. Separate
       // read so a database without the column keeps working as before.
@@ -445,9 +452,16 @@ async function run({ accountId, conversationId, contactId, text, metaMessageId }
       const { data: recent } = await history.order("created_at", { ascending: false }).limit(20);
       const turns = toTurns(((recent ?? []) as { sender_type: string; content_text: string | null }[]).reverse());
       if (!turns.length) turns.push({ role: "user", content: text });
-      ({ decision } = await converse({
+      // A tapped time: give the model its doctor and exact start too.
+      const last = turns[turns.length - 1];
+      if (last.role === "user" && last.content.endsWith(text.trim())) last.content = expandTap(last.content, replyId);
+      // Newest first: the last thing we sent them, on its own.
+      const lastShown = ((recent ?? []) as { sender_type: string; content_text: string | null }[])
+        .reduceRight<string>((found, m) => (m.sender_type !== "customer" && m.content_text ? m.content_text : found), "");
+      ({ decision, steps } = await converse({
         ask: askFor(assistant),
         turns,
+        lastShown,
         run: toolRunner(db, { accountId, conversationId, contactId, bookingConfig: assistant.bookingConfig, customerName: assistant.customerName }),
       }));
     } catch (err) {
@@ -456,7 +470,7 @@ async function run({ accountId, conversationId, contactId, text, metaMessageId }
     }
 
     if (decision.handoff) return handoff(decision.reason);
-    await sendAsBot(db, accountId, conversationId, decision.reply);
+    await sendAsBot(db, accountId, conversationId, decision.reply, replyButtons(decision.reply, decision.buttons, steps));
     return { replied: true, handedOff: false };
   }
 }
@@ -533,8 +547,17 @@ async function clinicFacts(db: Db, accountId: string, instructions: string | nul
 }
 
 /** Send `text` and mark it as the bot's (the inbox shows the AI badge). */
-async function sendAsBot(db: Db, accountId: string, conversationId: string, text: string) {
-  const sent = await sendMessageToConversation(db, accountId, { conversationId, messageType: "text", contentText: text });
+async function sendAsBot(db: Db, accountId: string, conversationId: string, text: string, buttons: InteractiveMessagePayload | null = null) {
+  const asText = (contentText: string) => sendMessageToConversation(db, accountId, { conversationId, messageType: "text", contentText });
+  const sent = buttons
+    ? await sendMessageToConversation(db, accountId, { conversationId, messageType: "interactive", interactivePayload: buttons }).catch((err) => {
+        // Only when Meta refused it. After a failed save the customer
+        // already has the message, and text would be a second copy.
+        if (!(err instanceof SendMessageError) || err.code !== "meta_error") throw err;
+        console.warn("[ai-chat] buttons refused, sending text:", err.message);
+        return asText(buttonsAsText(buttons));
+      })
+    : await asText(text);
   await db.from("messages").update({ ai_generated: true, sender_type: "bot" }).eq("id", sent.messageId);
 }
 

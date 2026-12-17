@@ -296,7 +296,7 @@ export function BookingSettings() {
     );
   }
 
-  const number = (key: "slotMinutes" | "daysAhead" | "minNoticeMinutes", label: string, hint: string) => {
+  const number = (key: "daysAhead" | "minNoticeMinutes", label: string, hint: string) => {
     const { min, max } = LIMITS[key];
     if (key !== "daysAhead") {
       // A length of time: hours + minutes boxes.
@@ -632,8 +632,7 @@ export function BookingSettings() {
                   );
                 })}
               </div>
-              <div className="grid gap-4 sm:grid-cols-3">
-                {number("slotMinutes", t("slotMinutes"), t("slotMinutesHint"))}
+              <div className="grid gap-4 sm:grid-cols-2">
                 {number("daysAhead", t("daysAhead"), t("daysAheadHint"))}
                 {number("minNoticeMinutes", t("minNotice"), t("minNoticeHint"))}
               </div>
