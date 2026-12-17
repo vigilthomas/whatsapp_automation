@@ -312,3 +312,23 @@ export function toTurns(messages: { sender_type: string; content_text: string | 
   while (recent.length && recent[0].role !== "user") recent.shift();
   return recent;
 }
+
+/** A message row as the history query returns it. */
+export interface HistoryRow {
+  sender_type: string;
+  content_text: string | null;
+}
+
+/**
+ * The history query's rows (NEWEST first) as the model's turns, plus the
+ * newest message we sent — the one the customer is answering. Both come
+ * from one place because their order matters: the runner once reversed the
+ * rows in place for the turns, then read the OLDEST message as the newest,
+ * so every "Yes, book it" was refused and the summary sent again.
+ */
+export function readHistory(newestFirst: readonly HistoryRow[]): { turns: ChatTurn[]; lastShown: string } {
+  return {
+    turns: toTurns([...newestFirst].reverse()),
+    lastShown: newestFirst.find((m) => m.sender_type !== "customer" && m.content_text?.trim())?.content_text ?? "",
+  };
+}

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLINIC_SETTINGS, parseClinicSettings } from "@/lib/clinic/settings";
-import { DEFAULT_HANDOFF_REPLY, RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, parseModelReply, toTurns } from "./model";
+import { converse } from "./conversation";
+import { DEFAULT_HANDOFF_REPLY, RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, parseModelReply, readHistory, toTurns } from "./model";
 
 describe("effectiveMode", () => {
   it("uses the chat's own switch, else the account default", () => {
@@ -179,6 +180,41 @@ describe("buildSystemPrompt", () => {
   it("says when nothing is listed instead of leaving blanks", () => {
     const prompt = buildSystemPrompt({ clinicName: "X", clinic: DEFAULT_CLINIC_SETTINGS, services: [], doctors: [], today: "today" });
     expect(prompt).toContain("Services:\n- not listed");
+  });
+});
+
+describe("readHistory", () => {
+  const summary =
+    "Please check your appointment:\n\n*Service:* Dental cleaning\n*Doctor:* Dr. Arjun Pillai\n*Date:* Friday, 18 December\n*Time:* 10:00 am\n\nShall I book it?";
+  // Newest first, as the runner's query returns them.
+  const rows = [
+    { sender_type: "customer", content_text: "Yes, book it" },
+    { sender_type: "bot", content_text: summary },
+    { sender_type: "customer", content_text: "arjun" },
+    { sender_type: "bot", content_text: "Which doctor would you prefer?" },
+    { sender_type: "customer", content_text: "fri 18 dec, 10" },
+  ];
+
+  it("takes the newest message we sent as the one being answered, and keeps the rows as they were", () => {
+    const before = structuredClone(rows);
+    const { turns, lastShown } = readHistory(rows);
+    expect(lastShown).toBe(summary);
+    expect(turns[0].content).toBe("fri 18 dec, 10");
+    expect(turns.at(-1)).toEqual({ role: "user", content: "Yes, book it" });
+    expect(rows).toEqual(before);
+    expect(readHistory([]).lastShown).toBe("");
+  });
+
+  it("books on the first yes to the summary", async () => {
+    const { turns, lastShown } = readHistory(rows);
+    const answers = [
+      '{"action":"book","service":"Dental cleaning","stylist":"Dr. Arjun Pillai","start":"2026-12-18 10:00"}',
+      '{"reply":"Booked!","handoff":false}',
+    ];
+    const run = vi.fn(async () => ({ ok: true as const }));
+    const { decision } = await converse({ ask: async () => answers.shift()!, turns, lastShown, run });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(decision.reply).toBe("Booked!");
   });
 });
 

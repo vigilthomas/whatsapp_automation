@@ -53,7 +53,7 @@ import type { MessageTemplate } from "@/types";
 import { DOUBLE_BOOKED } from "@/lib/appointments/server";
 import { parseClinicSettings } from "@/lib/clinic/settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
-import { RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, toTurns, type ChatTurn } from "./model";
+import { RESET_REPLY, buildSystemPrompt, effectiveMode, isResetCommand, readHistory, type ChatTurn, type HistoryRow } from "./model";
 import { PROVIDERS, complete, isAiProvider, type AiProvider } from "./provider";
 import {
   dayLabel,
@@ -450,14 +450,11 @@ async function run({ accountId, conversationId, contactId, text, replyId, metaMe
         .eq("conversation_id", conversationId);
       if (since) history = history.gt("created_at", since);
       const { data: recent } = await history.order("created_at", { ascending: false }).limit(20);
-      const turns = toTurns(((recent ?? []) as { sender_type: string; content_text: string | null }[]).reverse());
+      const { turns, lastShown } = readHistory((recent ?? []) as HistoryRow[]);
       if (!turns.length) turns.push({ role: "user", content: text });
       // A tapped time: give the model its doctor and exact start too.
       const last = turns[turns.length - 1];
       if (last.role === "user" && last.content.endsWith(text.trim())) last.content = expandTap(last.content, replyId);
-      // Newest first: the last thing we sent them, on its own.
-      const lastShown = ((recent ?? []) as { sender_type: string; content_text: string | null }[])
-        .reduceRight<string>((found, m) => (m.sender_type !== "customer" && m.content_text ? m.content_text : found), "");
       ({ decision, steps } = await converse({
         ask: askFor(assistant),
         turns,
