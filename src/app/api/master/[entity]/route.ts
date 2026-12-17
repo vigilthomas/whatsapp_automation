@@ -7,7 +7,7 @@ import {
   isMasterEntitySlug,
   sanitizeMasterInput,
 } from '@/lib/master/entities'
-import { assertRefsInAccount, entityScope } from '@/lib/master/server'
+import { assertRefsInAccount, entityScope, missingLeaveDoctor, saveError } from '@/lib/master/server'
 import { OUT_OF_SCOPE_MESSAGE, rowInScope } from '@/lib/auth/data-scope'
 
 // Master data (branches / doctors / clinic-admins / services / roles) — one route
@@ -31,13 +31,18 @@ export async function GET(_request: Request, { params }: Params) {
   try {
     const ctx = await requirePermission(entity.module, 'read')
     const scope = await entityScope(supabaseAdmin(), entity, ctx)
-    if (scope && scope.values.length === 0) return NextResponse.json({ records: [] })
+    if (scope && scope.values.length === 0 && !scope.or?.values.length) return NextResponse.json({ records: [] })
     // RLS (<table>_select) scopes to the caller's account.
-    let q = ctx.supabase.from(entity.table).select('*').is('deleted_at', null)
-    if (scope) q = q.in(scope.column, scope.values)
-    const { data, error } = await q.order(entity.orderBy?.column ?? 'name', {
-      ascending: entity.orderBy?.ascending ?? true,
-    })
+    const list = (withOr: boolean) => {
+      let q = ctx.supabase.from(entity.table).select('*').is('deleted_at', null)
+      if (scope?.or && withOr) {
+        // Ids from our own lookups (scopeFilter), never from the request.
+        q = q.or([scope, scope.or].map((f) => `${f.column}.in.(${f.values.join(',')})`).join(','))
+      } else if (scope) q = q.in(scope.column, scope.values)
+      return q.order(entity.orderBy?.column ?? 'name', { ascending: entity.orderBy?.ascending ?? true })
+    }
+    let { data, error } = await list(true)
+    if (missingLeaveDoctor(error)) ({ data, error } = await list(false))
     if (error) return NextResponse.json({ error: error.message }, { status: 500 })
     return NextResponse.json({ records: data ?? [] })
   } catch (err) {
@@ -115,7 +120,7 @@ export async function POST(request: Request, { params }: Params) {
     .single()
   if (error) {
     if (error.code === '23505') return NextResponse.json({ error: 'Already added' }, { status: 409 })
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return saveError(error)
   }
   return NextResponse.json({ record: data }, { status: 201 })
 }

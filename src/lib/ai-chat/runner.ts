@@ -580,10 +580,12 @@ async function clinicFacts(db: Db, accountId: string, instructions: string | nul
     db.from("app_branding").select("vocabulary").eq("id", 1).maybeSingle(),
     db.from("clinic_settings").select("config").eq("account_id", accountId).maybeSingle(),
     db.from("services").select("name, duration_min, is_active").eq("account_id", accountId).is("deleted_at", null),
-    db.from("doctors").select("name, is_active, branch:branches(name)").eq("account_id", accountId).is("deleted_at", null),
+    db.from("doctors").select("name, is_active, branch:branches(name, is_active, deleted_at)").eq("account_id", accountId).is("deleted_at", null),
   ]);
   type Svc = { name: string; duration_min: number | null; is_active: boolean | null };
-  type Doc = { name: string; is_active: boolean | null; branch: { name: string } | { name: string }[] | null };
+  type Branch = { name: string; is_active: boolean | null; deleted_at: string | null };
+  type Doc = { name: string; is_active: boolean | null; branch: Branch | Branch[] | null };
+  const branchOf = (d: Doc) => (Array.isArray(d.branch) ? d.branch[0] : d.branch) ?? undefined;
   return {
     clinicName: (branding.data?.title as string | null) || "our business",
     terms: resolveTerms(parseVocabulary(vocab.error ? null : vocab.data?.vocabulary), "en"),
@@ -592,8 +594,9 @@ async function clinicFacts(db: Db, accountId: string, instructions: string | nul
       .filter((s) => s.is_active !== false)
       .map((s) => ({ name: s.name, minutes: Number(s.duration_min) || 30 })),
     doctors: ((doctors.data ?? []) as Doc[])
-      .filter((d) => d.is_active !== false)
-      .map((d) => ({ name: d.name, branch: Array.isArray(d.branch) ? d.branch[0]?.name : d.branch?.name })),
+      // Nobody at a branch that is switched off or deleted: they can't be booked either (loadDeps).
+      .filter((d) => d.is_active !== false && branchOf(d)?.is_active !== false && !branchOf(d)?.deleted_at)
+      .map((d) => ({ name: d.name, branch: branchOf(d)?.name })),
     instructions,
   };
 }

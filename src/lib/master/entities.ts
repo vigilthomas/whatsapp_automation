@@ -94,6 +94,12 @@ export interface MasterField {
    * picked in this field", and the form shows that default.
    */
   defaultFrom?: string;
+  /**
+   * `user` fields: the same picker also lists bookable staff without a
+   * login, saved in this other field (a `doctor` one, `form: false`)
+   * instead. Exactly one of the two is set.
+   */
+  orKey?: string;
 }
 
 export interface MasterEntity {
@@ -216,7 +222,9 @@ export const MASTER_ENTITIES: Record<MasterEntitySlug, MasterEntity> = {
     labelKey: "leaves",
     orderBy: { column: "starts_on", ascending: false },
     fields: [
-      { key: "user_id", labelKey: "user", type: "user", required: true, list: true },
+      { key: "user_id", labelKey: "person", type: "user", required: true, list: true, orKey: "doctor_id" },
+      // Someone without a login (074); picked in the field above.
+      { key: "doctor_id", labelKey: "doctor", type: "doctor", form: false },
       {
         key: "leave_type",
         labelKey: "leaveType",
@@ -252,6 +260,10 @@ export const MASTER_ENTITIES: Record<MasterEntitySlug, MasterEntity> = {
       isActive,
     ],
     validate: (v) => {
+      // One person: their login, or the staff record of someone without one.
+      if (typeof v.user_id === "string" && typeof v.doctor_id === "string") return "Pick one person";
+      if (typeof v.doctor_id === "string") v.user_id = null;
+      else if (v.doctor_id === null && typeof v.user_id !== "string") return "user_id is required";
       // One day: an empty end date means the start day.
       if (typeof v.starts_on === "string" && v.ends_on === null) {
         v.ends_on = v.starts_on;
@@ -330,8 +342,9 @@ export function sanitizeMasterInput(
   for (const field of entity.fields) {
     if (field.virtual) continue;
     const present = Object.prototype.hasOwnProperty.call(input, field.key);
+    const required = field.required && !(field.orKey && input[field.orKey]);
     if (!present) {
-      if (!partial && field.required) {
+      if (!partial && required) {
         return { ok: false, error: `${field.key} is required` };
       }
       continue;
@@ -369,7 +382,7 @@ export function sanitizeMasterInput(
       case "service":
       case "user": {
         if (raw === null || raw === "") {
-          if (field.required) return { ok: false, error: `${field.key} is required` };
+          if (required) return { ok: false, error: `${field.key} is required` };
           values[field.key] = null;
           break;
         }

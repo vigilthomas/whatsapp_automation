@@ -41,6 +41,41 @@ export async function assertRefsInAccount(
   return null
 }
 
+/**
+ * Refuses a booking at a branch that is switched off in Master →
+ * Branches, matching what WhatsApp offers (atOpenBranches). The branch is
+ * the booking's own, else its doctor's. null when it's fine. Callers check
+ * only a new booking or a changed branch / doctor, so older bookings there
+ * can still be completed, cancelled or moved away.
+ */
+export async function assertBranchOpen(
+  admin: ReturnType<typeof supabaseAdmin>,
+  values: { branch_id?: unknown; doctor_id?: unknown },
+  accountId: string,
+): Promise<NextResponse | null> {
+  let branchId = typeof values.branch_id === 'string' ? values.branch_id : null
+  if (!branchId && typeof values.doctor_id === 'string') {
+    const { data, error } = await admin
+      .from('doctors')
+      .select('branch_id')
+      .eq('id', values.doctor_id)
+      .eq('account_id', accountId)
+      .maybeSingle()
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    branchId = (data?.branch_id as string | null | undefined) ?? null
+  }
+  if (!branchId) return null
+  const { data, error } = await admin
+    .from('branches')
+    .select('name, is_active')
+    .eq('id', branchId)
+    .eq('account_id', accountId)
+    .maybeSingle()
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (data?.is_active !== false) return null
+  return NextResponse.json({ error: `${data.name} is switched off, so it can't be booked.`, code: 'branch_off' }, { status: 409 })
+}
+
 /** Statuses that no longer hold their time slot. */
 /** SQLSTATE the database uses to refuse an overlapping booking (migration 073). */
 export const DOUBLE_BOOKED = '23P01'

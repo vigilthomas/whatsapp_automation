@@ -20,6 +20,7 @@ import { continueBooking, startBooking, type BookingDeps, type BookingState, typ
 import { matchesKeyword, parseBookingConfig, withVocabulary } from "./settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
 import { addDays, isFree, localDay, type Busy } from "./slots";
+import { atOpenBranches, closedEveryDay, leavesOfDoctors, type LeaveRow } from "./availability";
 import { withClinic } from "./clinic";
 import { DOUBLE_BOOKED } from "@/lib/appointments/server";
 import { parseClinicSettings } from "@/lib/clinic/settings";
@@ -144,7 +145,7 @@ export async function loadDeps(
 ): Promise<BookingDeps> {
   const db = supabaseAdmin();
   const { accountId, contactId } = input;
-  const [services, doctors, contact] = await Promise.all([
+  const [services, staff, branches, contact] = await Promise.all([
     db
       .from("services")
       .select("id, name, duration_min, buffer_min")
@@ -159,8 +160,14 @@ export async function loadDeps(
       .eq("is_active", true)
       .is("deleted_at", null)
       .order("name"),
+    db.from("branches").select("id, is_active, deleted_at").eq("account_id", accountId),
     db.from("contacts").select("name").eq("id", contactId).eq("account_id", accountId).maybeSingle(),
   ]);
+  const doctors = atOpenBranches(staff.data ?? [], branches.data ?? []);
+  // Everyone works at a branch that is switched off: nothing to book. An
+  // empty list alone would mean "a business without doctors", bookable
+  // at any open hour.
+  if (staff.data?.length && !doctors.length) config = closedEveryDay(config);
 
   // Doctor services and leaves (055). Missing tables (055 not run yet)
   // simply mean "no links, nobody on leave".
@@ -168,29 +175,22 @@ export async function loadDeps(
   // duration_min arrives with 057; before that, fall back to the links alone.
   const linkQuery = (cols: string) =>
     db.from("doctor_services").select(cols).eq("account_id", accountId).eq("is_active", true).is("deleted_at", null);
-  const [linksWithTime, leaveRows] = await Promise.all([
-    linkQuery("doctor_id, service_id, duration_min"),
+  const leaveQuery = (cols: string) =>
     db
       .from("user_leaves")
-      .select("user_id, starts_on, ends_on, leave_type, late_minutes")
+      .select(cols)
       .eq("account_id", accountId)
       .eq("is_active", true)
       .is("deleted_at", null)
-      .gte("ends_on", today),
+      .gte("ends_on", today);
+  const [linksWithTime, leavesWithDoctor] = await Promise.all([
+    linkQuery("doctor_id, service_id, duration_min"),
+    leaveQuery("user_id, doctor_id, starts_on, ends_on, leave_type, late_minutes"),
   ]);
+  // doctor_id arrives with 074; before that, only people with a login have leave.
+  const leaveRows = leavesWithDoctor.error ? await leaveQuery("user_id, starts_on, ends_on, leave_type, late_minutes") : leavesWithDoctor;
   const links = linksWithTime.error ? await linkQuery("doctor_id, service_id") : linksWithTime;
-  const doctorOfUser = new Map(
-    (doctors.data ?? []).filter((d) => d.user_id).map((d) => [d.user_id as string, d.id as string]),
-  );
-  const leaves = (leaveRows.error ? [] : (leaveRows.data ?? []))
-    .filter((l) => doctorOfUser.has(l.user_id as string))
-    .map((l) => ({
-      doctor_id: doctorOfUser.get(l.user_id as string)!,
-      starts_on: String(l.starts_on),
-      ends_on: String(l.ends_on),
-      leave_type: ((l as { leave_type?: string }).leave_type ?? "full") as "full" | "half_am" | "half_pm" | "late",
-      late_minutes: (l as { late_minutes?: number | null }).late_minutes ?? null,
-    }));
+  const leaves = leavesOfDoctors((leaveRows.error ? [] : (leaveRows.data ?? [])) as unknown as LeaveRow[], doctors);
   const bufferOf = new Map((services.data ?? []).map((s) => [s.name as string, Number(s.buffer_min) || 0]));
 
   const busy = async (from: Date, to: Date): Promise<Busy[]> => {
@@ -215,7 +215,7 @@ export async function loadDeps(
   return {
     config,
     services: services.data ?? [],
-    doctors: doctors.data ?? [],
+    doctors,
     doctorServices: links.error
       ? []
       : ((links.data ?? []) as unknown as { doctor_id: string; service_id: string; duration_min?: number | null }[]),

@@ -10,6 +10,8 @@ import { scopeOf, type DataScope, type Permissions } from "./permissions";
 //   appointments  branch → branch_id;  own → doctor_id ∈ my doctor rows
 //   user_leaves   branch → user_id ∈ members of those branches;
 //                 own    → user_id = me
+//                 (either way also doctor_id, for leave given to someone
+//                 without a login — migration 074)
 //
 // The routes behind Appointments and Master → Leaves read and write
 // through these helpers. Writes go through the service-role client,
@@ -58,7 +60,12 @@ export function isScopedTable(table: string): table is ScopedTable {
 }
 
 /** `null` = no restriction; otherwise rows must have `column` ∈ `values` (empty → none). */
-export type ScopeFilter = { column: string; values: string[] } | null;
+export type ScopeFilter = {
+  column: string;
+  values: string[];
+  /** Rows matching this instead are inside the scope too. */
+  or?: { column: string; values: string[] };
+} | null;
 
 export interface ScopeContext extends ScopeSubject {
   accountId: string;
@@ -86,22 +93,31 @@ export async function scopeFilter(db: SupabaseClient, table: ScopedTable, ctx: S
   }
 
   // user_leaves
-  if (resolved.kind === "own") return { column: "user_id", values: [resolved.userId] };
-  if (resolved.ids.length === 0) return { column: "user_id", values: [] };
-  const { data, error } = await db
-    .from("profiles")
-    .select("user_id")
-    .eq("account_id", ctx.accountId)
-    .in("branch_id", resolved.ids);
-  if (error) throw error;
-  return { column: "user_id", values: (data ?? []).map((p: { user_id: string }) => p.user_id) };
+  if (resolved.kind === "branches" && resolved.ids.length === 0) return { column: "user_id", values: [] };
+  const doctors = db.from("doctors").select("id").eq("account_id", ctx.accountId);
+  const [mine, members] = await Promise.all([
+    resolved.kind === "own" ? doctors.eq("user_id", resolved.userId) : doctors.in("branch_id", resolved.ids),
+    resolved.kind === "own"
+      ? { data: [{ user_id: resolved.userId }], error: null }
+      : db.from("profiles").select("user_id").eq("account_id", ctx.accountId).in("branch_id", resolved.ids),
+  ]);
+  if (mine.error) throw mine.error;
+  if (members.error) throw members.error;
+  return {
+    column: "user_id",
+    values: (members.data ?? []).map((p: { user_id: string }) => p.user_id),
+    or: { column: "doctor_id", values: (mine.data ?? []).map((d: { id: string }) => d.id) },
+  };
 }
 
 /** Whether a row (or a row-to-be) falls inside the filter. */
 export function rowInScope(filter: ScopeFilter, row: Record<string, unknown>): boolean {
   if (!filter) return true;
-  const v = row[filter.column];
-  return typeof v === "string" && filter.values.includes(v);
+  const within = ({ column, values }: { column: string; values: string[] }) => {
+    const v = row[column];
+    return typeof v === "string" && values.includes(v);
+  };
+  return within(filter) || (!!filter.or && within(filter.or));
 }
 
 export const OUT_OF_SCOPE_MESSAGE = "That record is outside the data you have access to";

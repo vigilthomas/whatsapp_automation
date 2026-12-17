@@ -131,7 +131,7 @@ interface Props {
  * the calendar rather than guessing. Patients are searched live from
  * the account's contacts (RLS-scoped, via the browser client).
  */
-export function AppointmentDialog({ draft, onClose, onSaved, doctors, branches, mode = "edit" }: Props) {
+export function AppointmentDialog({ draft, onClose, onSaved, doctors: allDoctors, branches: allBranches, mode = "edit" }: Props) {
   const t = useTranslations("Appointments.dialog");
   const tStatus = useTranslations("Appointments.status");
   const tClinic = useTranslations("Settings.clinic");
@@ -285,11 +285,18 @@ export function AppointmentDialog({ draft, onClose, onSaved, doctors, branches, 
 
   const doctorBranchHint = useMemo(() => {
     if (!form?.doctor_id) return null;
-    const d = doctors.find((x) => x.id === form.doctor_id);
+    const d = allDoctors.find((x) => x.id === form.doctor_id);
     return typeof d?.branch_id === "string" ? d.branch_id : null;
-  }, [form?.doctor_id, doctors]);
+  }, [form?.doctor_id, allDoctors]);
 
-  const selectedDoctor = doctors.find((d) => d.id === form?.doctor_id) ?? null;
+  const selectedDoctor = allDoctors.find((d) => d.id === form?.doctor_id) ?? null;
+
+  // A branch switched off in Master can't be booked, nor can its people;
+  // what an existing appointment already has stays listed.
+  const branches = allBranches.filter((b) => b.is_active !== false || b.id === draft?.branch_id);
+  const doctors = allDoctors.filter(
+    (d) => d.id === draft?.doctor_id || allBranches.find((b) => b.id === d.branch_id)?.is_active !== false,
+  );
 
   // Date strip: today + the next STRIP_DAYS-1 days.
   const strip = useMemo(() => {

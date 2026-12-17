@@ -3,6 +3,21 @@ import type { supabaseAdmin } from '@/lib/automations/admin-client'
 import { isRefType, type MasterEntity, type RefType } from './entities'
 import { isScopedTable, scopeFilter, type ScopeContext, type ScopeFilter } from '@/lib/auth/data-scope'
 
+/** What to say when a leave for someone without a login can't be saved yet. */
+const NEEDS_074 = "Leave for someone without a login needs a database update: run 074_leave_without_login.sql in Supabase."
+
+/** True when the database doesn't have user_leaves.doctor_id yet (migration 074). */
+export function missingLeaveDoctor(error: { message?: string } | null): boolean {
+  return !!error?.message && /doctor_id/.test(error.message) && /does not exist|schema cache/i.test(error.message)
+}
+
+/** The response for a failed save of master data. */
+export function saveError(error: { message: string }): NextResponse {
+  return missingLeaveDoctor(error)
+    ? NextResponse.json({ error: NEEDS_074 }, { status: 409 })
+    : NextResponse.json({ error: error.message }, { status: 500 })
+}
+
 /** Where each kind of reference lives, and how to tell it's live and ours. */
 const REF_TABLES: Record<RefType, { table: string; idColumn: string; live: boolean }> = {
   branch: { table: 'branches', idColumn: 'id', live: true },

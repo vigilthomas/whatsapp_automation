@@ -3,7 +3,7 @@ import { toErrorResponse } from '@/lib/auth/account'
 import { requirePermission } from '@/lib/auth/permission-guard'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { validateAppointmentInput } from '@/lib/appointments/model'
-import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
+import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertBranchOpen, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
 import { OUT_OF_SCOPE_MESSAGE, rowInScope, scopeFilter } from '@/lib/auth/data-scope'
 
 // Appointments — GET lists a time window (the calendar's visible week,
@@ -71,6 +71,11 @@ export async function POST(request: Request) {
   if (scope === undefined) return NextResponse.json({ error: 'Could not check data access' }, { status: 500 })
   if (!rowInScope(scope, result.values as Record<string, unknown>)) {
     return NextResponse.json({ error: OUT_OF_SCOPE_MESSAGE }, { status: 403 })
+  }
+
+  if (result.values.status !== 'cancelled') {
+    const closed = await assertBranchOpen(admin, result.values, ctx.accountId)
+    if (closed) return closed
   }
 
   // No double booking, even across branches the caller can't see.

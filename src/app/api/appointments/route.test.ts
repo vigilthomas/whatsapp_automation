@@ -79,6 +79,7 @@ describe('POST /api/appointments overlap guard', () => {
     mocks.results = [
       { data: { id: CONTACT }, error: null }, // contact in account
       { data: { id: DOCTOR }, error: null }, // doctor in account
+      { data: { branch_id: null }, error: null }, // the doctor's branch: none
       { data: { id: 'a-1', starts_at: booking.starts_at, ends_at: booking.ends_at }, error: null },
     ]
     const res = await post(booking)
@@ -88,7 +89,7 @@ describe('POST /api/appointments overlap guard', () => {
 
     // The overlap query is account- and doctor-scoped, skips cancelled,
     // and tests real overlap rather than equal start times.
-    const q = mocks.calls[2]
+    const q = mocks.calls[3]
     expect(q).toContainEqual(['eq', 'account_id', 'acc-1'])
     expect(q).toContainEqual(['eq', 'doctor_id', DOCTOR])
     expect(q).toContainEqual(['not', 'status', 'in', '(cancelled)'])
@@ -100,12 +101,27 @@ describe('POST /api/appointments overlap guard', () => {
     mocks.results = [
       { data: { id: CONTACT }, error: null },
       { data: { id: DOCTOR }, error: null },
+      { data: { branch_id: null }, error: null }, // the doctor's branch: none
       { data: null, error: null }, // no clash
       { data: { id: 'new' }, error: null }, // insert
     ]
     const res = await post(booking)
     expect(res.status).toBe(201)
     expect(inserted()).toBe(true)
+  })
+
+  it('refuses a booking at a branch that is switched off', async () => {
+    mocks.results = [
+      { data: { id: CONTACT }, error: null },
+      { data: { id: DOCTOR }, error: null },
+      { data: { branch_id: 'b-1' }, error: null },
+      { data: { name: 'Thrissur', is_active: false }, error: null },
+    ]
+    const res = await post(booking)
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('branch_off')
+    expect(inserted()).toBe(false)
+    expect(mocks.calls[3]).toContainEqual(['eq', 'account_id', 'acc-1'])
   })
 
   it('skips the check for a cancelled booking', async () => {

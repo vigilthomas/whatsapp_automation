@@ -96,3 +96,30 @@ describe("designations — dashboard_cards (069)", () => {
     });
   });
 });
+
+describe("leave for someone with or without a login", () => {
+  const U = "11111111-1111-4111-8111-111111111111";
+  const D = "22222222-2222-4222-8222-222222222222";
+  const leave = { leave_type: "full", starts_on: "2026-12-24" };
+  const save = (body: object, partial = false) => sanitizeMasterInput(MASTER_ENTITIES.leaves, { ...(partial ? {} : leave), ...body }, { partial });
+
+  it("takes a login or a staff record, never both or neither", () => {
+    const byLogin = save({ user_id: U });
+    expect(byLogin).toMatchObject({ ok: true, values: { user_id: U } });
+    // Not sent before migration 074 adds the column.
+    expect(byLogin.ok && "doctor_id" in byLogin.values).toBe(false);
+    expect(save({ user_id: null, doctor_id: D })).toMatchObject({ ok: true, values: { user_id: null, doctor_id: D } });
+    expect(save({ doctor_id: D })).toMatchObject({ ok: true, values: { user_id: null, doctor_id: D } });
+    expect(save({ user_id: U, doctor_id: D }).ok).toBe(false);
+    expect(save({}).ok).toBe(false);
+    expect(save({ user_id: null }).ok).toBe(false);
+    expect(save({ user_id: null, doctor_id: null }).ok).toBe(false);
+  });
+
+  it("can be given to the other kind of person in an edit", () => {
+    expect(save({ user_id: U, doctor_id: null }, true)).toEqual({ ok: true, values: { user_id: U, doctor_id: null } });
+    expect(save({ doctor_id: D }, true)).toEqual({ ok: true, values: { user_id: null, doctor_id: D } });
+    expect(save({ doctor_id: null }, true).ok).toBe(false);
+    expect(save({ is_active: false }, true)).toEqual({ ok: true, values: { is_active: false } });
+  });
+});

@@ -30,7 +30,8 @@ import { DurationInput, useDurationLabel } from "@/components/ui/duration-input"
 import { useConfirm } from "@/components/ui/confirm-dialog";
 
 /** `minutes`: a service's default time, shown next to a doctor's own time. */
-type RefOption = { id: string; name: string; minutes?: number };
+/** `userId`: the login behind a doctor, if any. */
+type RefOption = { id: string; name: string; minutes?: number; userId?: string };
 
 /** Options for a field that points at another list. Deleted / switched-off records are left out. */
 async function loadRefOptions(type: RefType): Promise<RefOption[]> {
@@ -47,6 +48,7 @@ async function loadRefOptions(type: RefType): Promise<RefOption[]> {
       id: r.id,
       name: String(r.name ?? ""),
       minutes: typeof r.duration_min === "number" ? r.duration_min : undefined,
+      userId: typeof r.user_id === "string" ? r.user_id : undefined,
     }));
   } catch {
     return [];
@@ -135,6 +137,10 @@ export function MasterRecordsPanel({
     return (type: RefType, id: unknown) => (typeof id === "string" ? (maps[type].get(id) ?? "—") : "—");
   }, [refs]);
 
+  /** A ref field's name; with `orKey`, whichever of the two fields is set. */
+  const refCell = (field: MasterField & { type: RefType }, record: Record<string, unknown>) =>
+    field.orKey && record[field.orKey] ? refName("doctor", record[field.orKey]) : refName(field.type, record[field.key]);
+
   const durationLabel = useDurationLabel();
 
   const dateLabel = (v: unknown) =>
@@ -191,6 +197,8 @@ export function MasterRecordsPanel({
     const values: Record<string, unknown> = { id: record.id };
     for (const f of formFields) {
       values[f.key] = record[f.key] ?? (f.type === "boolean" ? true : isRefType(f.type) ? null : "");
+      // One picker for both fields (save() puts the pick back in the right one).
+      if (f.orKey && record[f.orKey]) values[f.key] = record[f.orKey];
     }
     setDraft(values);
   }
@@ -214,6 +222,13 @@ export function MasterRecordsPanel({
       const values: Record<string, unknown> = { ...rest };
       // Hidden fields are cleared, and form-only switches aren't sent.
       for (const f of formFields) {
+        if (f.orKey) {
+          const picked = values[f.key];
+          if (refs.doctor.some((d) => d.id === picked)) {
+            values[f.orKey] = picked;
+            values[f.key] = null;
+          } else if (records.some((r) => r.id === id && r[f.orKey!])) values[f.orKey] = null;
+        }
         if (f.virtual) delete values[f.key];
         else if (f.showIf && draft[f.showIf.key] !== f.showIf.equals) values[f.key] = null;
       }
@@ -244,7 +259,7 @@ export function MasterRecordsPanel({
     } finally {
       setSaving(false);
     }
-  }, [draft, slug, load, t, confirm, entity.labelKey, multiField, perPickTime]);
+  }, [draft, slug, load, t, confirm, entity.labelKey, multiField, perPickTime, refs.doctor, records]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -318,7 +333,7 @@ export function MasterRecordsPanel({
       case "doctor":
       case "service":
       case "user":
-        return refName(field.type, v);
+        return refCell(field as MasterField & { type: RefType }, record);
       case "date":
         return dateLabel(v);
       case "select":
@@ -347,7 +362,7 @@ export function MasterRecordsPanel({
   // Every saved field is a column: the list's usual ones show by default,
   // the rest can be switched on from the column menu.
   const columns: DataColumn<MasterRecord>[] = entity.fields
-    .filter((f) => f.type !== "permissions" && !f.virtual)
+    .filter((f) => f.type !== "permissions" && !f.virtual && !entity.fields.some((x) => x.orKey === f.key))
     .map((f) => ({
       id: f.key,
       header: t(`fields.${f.labelKey}`),
@@ -359,7 +374,7 @@ export function MasterRecordsPanel({
       exportValue: (r: MasterRecord) => {
         const v = r[f.key];
         if (f.showIf && r[f.showIf.key] !== f.showIf.equals) return "";
-        if (isRefType(f.type)) return refName(f.type, v);
+        if (isRefType(f.type)) return refCell(f as MasterField & { type: RefType }, r);
         if (f.type === "boolean") return v ? t("active") : t("inactive");
         if (f.type === "select") return typeof v === "string" && v ? t(`options.${f.key}.${v}`) : "";
         return v == null ? "" : String(v);
@@ -474,7 +489,11 @@ export function MasterRecordsPanel({
             className="w-full"
           >
             <option value="">{field.required ? t("choose") : t(`none.${field.type}`)}</option>
-            {refs[field.type].map((o) => (
+            {[
+              ...refs[field.type],
+              // Staff without a login (or the one this record already has).
+              ...(field.orKey ? refs.doctor.filter((d) => !d.userId || d.id === v) : []),
+            ].map((o) => (
               <option key={o.id} value={o.id}>
                 {o.name}
               </option>

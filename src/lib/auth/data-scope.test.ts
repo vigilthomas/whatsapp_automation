@@ -63,21 +63,29 @@ describe("scopeFilter", () => {
     expect(calls).toContainEqual(["eq", ["user_id", "u-me"]]);
   });
 
-  it("leaves by branch resolve to the branch's members; none picked → nothing", async () => {
-    const { db, calls } = fakeDb([{ user_id: "u1" }, { user_id: "u2" }]);
+  it("leaves by branch resolve to the branch's members and its staff; none picked → nothing", async () => {
+    const { db, calls } = fakeDb([{ user_id: "u1", id: "d1" }, { user_id: "u2", id: "d2" }]);
     const perms: Permissions = [{ module: "leaves", actions: ["read"], scope: { type: "branch" } }];
-    expect(await scopeFilter(db, "user_leaves", ctx(perms))).toEqual({ column: "user_id", values: ["u1", "u2"] });
-    expect(calls).toContainEqual(["in", ["branch_id", [B1]]]);
+    expect(await scopeFilter(db, "user_leaves", ctx(perms))).toEqual({
+      column: "user_id",
+      values: ["u1", "u2"],
+      or: { column: "doctor_id", values: ["d1", "d2"] },
+    });
+    expect(calls.filter(([m, a]) => m === "in" && a[0] === "branch_id")).toHaveLength(2);
+    expect(calls.filter(([m, a]) => m === "eq" && a[0] === "account_id" && a[1] === "acc")).toHaveLength(2);
 
     const empty = fakeDb([]);
     expect(await scopeFilter(empty.db, "user_leaves", ctx(perms, null))).toEqual({ column: "user_id", values: [] });
     expect(empty.db.from).not.toHaveBeenCalled();
   });
 
-  it("own leaves are the caller's", async () => {
-    const { db } = fakeDb([]);
+  it("own leaves are the caller's, by login or by their own staff record", async () => {
+    const { db } = fakeDb([{ id: "d-me" }]);
     const perms: Permissions = [{ module: "leaves", actions: ["read"], scope: { type: "own" } }];
-    expect(await scopeFilter(db, "user_leaves", ctx(perms))).toEqual({ column: "user_id", values: ["u-me"] });
+    const filter = await scopeFilter(db, "user_leaves", ctx(perms));
+    expect(filter).toEqual({ column: "user_id", values: ["u-me"], or: { column: "doctor_id", values: ["d-me"] } });
+    expect(rowInScope(filter, { user_id: null, doctor_id: "d-me" })).toBe(true);
+    expect(rowInScope(filter, { user_id: null, doctor_id: "d-other" })).toBe(false);
   });
 });
 

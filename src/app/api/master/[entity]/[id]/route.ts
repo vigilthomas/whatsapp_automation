@@ -7,7 +7,7 @@ import {
   isMasterEntitySlug,
   sanitizeMasterInput,
 } from '@/lib/master/entities'
-import { assertRefsInAccount, entityScope } from '@/lib/master/server'
+import { assertRefsInAccount, entityScope, saveError } from '@/lib/master/server'
 import { OUT_OF_SCOPE_MESSAGE, rowInScope } from '@/lib/auth/data-scope'
 import type { PermissionContext } from '@/lib/auth/permission-guard'
 import type { MasterEntity } from '@/lib/master/entities'
@@ -40,7 +40,8 @@ async function checkScope(
   if (!scope) return { scope, row: {} as Record<string, unknown> }
   const { data, error } = await admin
     .from(entity.table)
-    .select(scope.column)
+    // All columns: doctor_id isn't there before migration 074.
+    .select('*')
     .eq('id', id)
     .eq('account_id', ctx.accountId)
     .is('deleted_at', null)
@@ -90,7 +91,7 @@ export async function PATCH(request: Request, { params }: Params) {
     .is('deleted_at', null)
     .select()
     .maybeSingle()
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) return saveError(error)
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   return NextResponse.json({ record: data })
 }

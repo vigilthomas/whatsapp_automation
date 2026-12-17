@@ -3,7 +3,7 @@ import { toErrorResponse } from '@/lib/auth/account'
 import { requirePermission } from '@/lib/auth/permission-guard'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { validateAppointmentInput } from '@/lib/appointments/model'
-import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
+import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertBranchOpen, assertRefsInAccount, findOverlap, overlapResponse } from '@/lib/appointments/server'
 import { OUT_OF_SCOPE_MESSAGE, rowInScope, scopeFilter, type ScopeFilter } from '@/lib/auth/data-scope'
 import type { PermissionContext } from '@/lib/auth/permission-guard'
 
@@ -67,6 +67,11 @@ export async function PATCH(request: Request, { params }: Params) {
 
   // No double booking: check the row as it will be after this edit.
   const next = { ...existing.row, ...(result.values as Record<string, unknown>) }
+  const moved = (['branch_id', 'doctor_id'] as const).some((k) => k in result.values && next[k] !== existing.row[k])
+  if (moved && next.status !== 'cancelled') {
+    const closed = await assertBranchOpen(admin, next, ctx.accountId)
+    if (closed) return closed
+  }
   const touchesSlot = ['doctor_id', 'starts_at', 'ends_at', 'status'].some((k) => k in result.values)
   if (
     touchesSlot &&
