@@ -15,7 +15,7 @@
 
 import type { ToolCall, ToolResult } from "./booking";
 import { confirmedStart, isAppointmentSummary, isCancelRequest, isDone } from "./buttons";
-import type { FlowReply } from "./flow";
+import { noteInSummary, type FlowReply } from "./flow";
 import { DEFAULT_HANDOFF_REPLY, MAX_REPLY, parseModelReply, type ChatTurn, type ModelDecision } from "./model";
 
 /**
@@ -152,7 +152,9 @@ export async function converse({
       };
     }
     const asked = decision.tool;
-    const call = days ? { ...asked, date: rightYear(asked.date, days), start: rightYear(asked.start, days) } : asked;
+    const dated = days ? { ...asked, date: rightYear(asked.date, days), start: rightYear(asked.start, days) } : asked;
+    // A "yes" typed to a summary: its reason for the visit, if the model left it out.
+    const call = dated.tool === "book" && !dated.note && noteInSummary(shown) ? { ...dated, note: noteInSummary(shown) } : dated;
     const unseen = NEEDS_SUMMARY.has(call.tool) && !confirmedStart(shown, call.start);
     if (guide && !declined && (call.tool === "find_times" || unseen)) {
       // Booking something they haven't seen yet: show that summary first.

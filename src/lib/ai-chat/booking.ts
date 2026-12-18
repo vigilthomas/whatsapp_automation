@@ -60,6 +60,8 @@ export interface ToolCall {
   time?: string;
   /** find_times: the branch they named. */
   branch?: string;
+  /** find_times / book: the reason for the visit they typed; "-" = they skipped it. */
+  note?: string;
 }
 
 /** One of the sender's own appointments, as the loader returns it. */
@@ -457,7 +459,7 @@ export async function bookTime(deps: BookingDeps, call: ToolCall): Promise<ToolR
     startsAt: slot.start,
     endsAt: slot.end,
     bufferMin: r.state.buffer ?? 0,
-    notes: "Booked by the AI assistant on WhatsApp.",
+    notes: [call.note && call.note !== "-" ? `Reason for visit: ${call.note}` : "", "Booked by the AI assistant on WhatsApp."].filter(Boolean).join("\n"),
   });
   if (result === "taken") return { ok: false, error: "Someone just took that time. Check free times again and offer others." };
   return {

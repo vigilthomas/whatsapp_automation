@@ -6,7 +6,7 @@ import { validateInteractivePayload } from "@/lib/whatsapp/interactive";
 import { runTool, type AiDeps, type OwnAppointment, type ToolCall } from "./booking";
 import { confirmedStart, customerLang, isAppointmentSummary, isSummary, type Lang } from "./buttons";
 import { converse } from "./conversation";
-import { answerTap, nextStep, pickFromCall, readTap, type FlowContext, type FlowReply } from "./flow";
+import { SKIPPED, answerTap, askedForNote, nextStep, noteFrom, noteInSummary, pickFromCall, readTap, type FlowContext, type FlowReply } from "./flow";
 import { FLOW_TEXT } from "./flow-text";
 import type { ChatTurn } from "./model";
 
@@ -78,13 +78,14 @@ const ctx: FlowContext = { customerName: "Vigil", staff: "Doctor" };
 const choices = (r: FlowReply | null) => (r?.payload?.kind === "list" ? r.payload.sections.flatMap((s) => s.rows) : (r?.payload?.buttons ?? []));
 const titles = (r: FlowReply | null) => choices(r).map((c) => c.title);
 
-/** Taps the choice with this title, as the webhook would report it. */
+/** Taps the choice with this title, as the webhook would report it. The reason for the visit is skipped unless `skip` is false. */
 function tapper(deps: AiDeps, context = ctx) {
   const run = vi.fn((call: ToolCall) => runTool(deps, call));
-  const tap = async (from: FlowReply | null, title: string) => {
+  const tap = async (from: FlowReply | null, title: string, skip = true): Promise<FlowReply | null> => {
     const c = choices(from).find((x) => x.title === title);
     if (!c) throw new Error(`no "${title}" in ${titles(from).join(" | ")}`);
-    return answerTap(deps, c.id, "en", context, run);
+    const r = await answerTap(deps, c.id, "en", context, run);
+    return skip && r?.step === "note" ? tap(r, "Skip", false) : r;
   };
   return { tap, run };
 }
@@ -92,7 +93,8 @@ const start = (deps: AiDeps, lang: Lang = "en") => answerTap(deps, "ai:menu:book
 
 const call = (over: Partial<ToolCall>): ToolCall => ({ tool: "find_times", service: "", stylist: "", date: "", start: "", name: "", appointment: "", after: "", ...over });
 const typed = (deps: AiDeps, over: Partial<ToolCall>, lang: Lang = "en", context = ctx) => {
-  const { pick, notes } = pickFromCall(deps, call(over), lang);
+  // The reason for the visit counts as skipped unless a test gives one ("" = not asked yet).
+  const { pick, notes } = pickFromCall(deps, call({ note: SKIPPED, ...over }), lang);
   return nextStep(deps, pick, context, notes);
 };
 
@@ -119,10 +121,10 @@ describe("booking by tapping", () => {
     r = await tap(r, "Mon 21 Dec");
     expect(r?.step).toBe("time");
     expect(titles(r)).toHaveLength(10);
-    expect(titles(r).slice(0, 2)).toEqual(["10:00 am", "10:30 am"]);
+    expect(titles(r).slice(0, 2)).toEqual(["10:00 – 10:30 am", "10:30 – 11:00 am"]);
     expect(titles(r).slice(-3)).toEqual(["Later times", "Change date", "Change doctor"]);
 
-    r = await tap(r, "10:30 am");
+    r = await tap(r, "10:30 – 11:00 am");
     expect(r?.step).toBe("summary");
     expect(r?.text).toContain("*Doctor:* Dr. Arjun Pillai\n*Branch:* Aluva\n*Date:* Monday, 21 December\n*Time:* 10:30 am\n*Name:* Vigil");
     expect(own).toHaveLength(0);
@@ -176,7 +178,7 @@ describe("booking by tapping", () => {
     expect(doctors?.step).toBe("doctor");
     expect(titles(doctors)).toContain("Dr. Kavya Nair");
     expect((await tap(doctors, "Dr. Kavya Nair"))?.text).toContain("Dr. Kavya Nair");
-    const again = await tap(await tap(times, "11:00 am"), "Change time");
+    const again = await tap(await tap(times, "11:00 – 11:30 am"), "Change time");
     expect(again).toMatchObject({ step: "time", text: expect.stringContaining("Monday, 21 December") });
   });
 
@@ -191,7 +193,7 @@ describe("booking by tapping", () => {
     expect((await tap(doctors, "Earliest available"))?.text).toContain("*Doctor:* Dr. Kavya Nair\n*Branch:* Aluva\n*Date:* Friday, 18 December\n*Time:* 11:05 am");
     let r = await tap(doctors, "Any doctor");
     r = await tap(r, "Fri 18 Dec");
-    r = await tap(r, "11:05 am");
+    r = await tap(r, "11:05 – 11:35 am");
     expect(r?.text).toContain("Dr. Kavya Nair");
     await tap(r, "Yes, book it");
     expect(own[0].doctor_id).toBe(KAVYA);
@@ -279,11 +281,11 @@ describe("booking by message", () => {
   it("starts the times at the part of the day they named", async () => {
     const { deps } = clinic();
     const r = await typed(deps, { service: "Consultation", stylist: "Dr. Arjun Pillai", date: "2026-12-22", after: "16:00" });
-    expect(titles(r)[0]).toBe("4:00 pm");
+    expect(titles(r)[0]).toBe("4:00 – 4:30 pm");
     expect(titles(r)).toContain("Earlier times");
     // … also when the date is only chosen afterwards.
     const dates = await typed(deps, { service: "Consultation", stylist: "Dr. Arjun Pillai", after: "16:00" });
-    expect(titles(await tapper(deps).tap(dates, "Tue 22 Dec"))[0]).toBe("4:00 pm");
+    expect(titles(await tapper(deps).tap(dates, "Tue 22 Dec"))[0]).toBe("4:00 – 4:30 pm");
   });
 
   it("explains a closed, past, too distant or full day, and asks for another", async () => {
@@ -334,10 +336,79 @@ describe("booking by message", () => {
     const { tap } = tapper(deps);
     let r = await typed(deps, { service: "Consultation" });
     expect(r?.step).toBe("date");
-    r = await tap(await tap(r, "Fri 18 Dec"), "10:30 am");
+    r = await tap(await tap(r, "Fri 18 Dec"), "10:30 – 11:00 am");
     expect(r?.text).not.toContain("*Doctor:*");
     await tap(r, "Yes, book it");
     expect(own).toHaveLength(1);
+  });
+});
+
+describe("the reason for the visit", () => {
+  const all = { service: "Consultation", stylist: "Dr. Arjun Pillai", date: "2026-12-21", time: "11:00" };
+
+  it("is asked after the time, with one Skip button, and goes on the summary and the booking", async () => {
+    const { deps, own } = clinic();
+    const { tap, run } = tapper(deps);
+    const r = await typed(deps, { ...all, note: "" });
+    expect(r?.step).toBe("note");
+    expect(r?.payload).toMatchObject({ kind: "buttons" });
+    expect(titles(r)).toEqual(["Skip"]);
+    expect(r?.text).toContain("reason for your visit");
+    expect(isSummary(r!.text)).toBe(false);
+
+    // Typed: read back from the message's own button, no model needed.
+    const asked = askedForNote(r!.payload)!;
+    expect(asked).toMatchObject({ date: "2026-12-21", time: "11:00", note: undefined });
+    const summary = await nextStep(deps, { ...asked, note: noteFrom("  Tooth   pain ") }, ctx);
+    expect(summary?.step).toBe("summary");
+    expect(summary?.text).toContain("*Name:* Vigil\n*Reason:* Tooth pain");
+    expect(noteInSummary(summary!.text)).toBe("Tooth pain");
+    await tap(summary, "Yes, book it");
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ tool: "book", note: "Tooth pain" }));
+    expect(own).toHaveLength(1);
+  });
+
+  it("is left out when skipped, by the button or in words", async () => {
+    const { deps } = clinic();
+    const { tap, run } = tapper(deps);
+    const summary = await tap(await typed(deps, { ...all, note: "" }), "Skip", false);
+    expect(summary?.step).toBe("summary");
+    expect(summary?.text).not.toContain("*Reason:*");
+    await tap(summary, "Yes, book it");
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ note: "" }));
+    for (const no of ["skip", "No.", "ഇല്ല", "വേണ്ട", "nahi", "", "  "]) expect(noteFrom(no), no).toBe(SKIPPED);
+    expect(noteFrom("x".repeat(100))).toHaveLength(60);
+  });
+
+  it("is not asked when moving an appointment, and other messages aren't taken for it", async () => {
+    const { deps } = clinic();
+    expect(askedForNote(null)).toBeNull();
+    expect(askedForNote({ kind: "buttons", buttons: [{ id: "ai:menu:book" }] })).toBeNull();
+    const summary = await typed(deps, all);
+    expect(askedForNote(summary!.payload)).toBeNull();
+    expect(noteInSummary("Please check:\n\n*Service:* Consultation")).toBe("");
+  });
+});
+
+describe("times and short lists", () => {
+  it("shows times as ranges with the part of the day, and says the time may move", async () => {
+    const { deps } = clinic();
+    const r = await typed(deps, { service: "Consultation", stylist: "Dr. Arjun Pillai", date: "2026-12-21", after: "11:30" });
+    expect(titles(r).slice(0, 2)).toEqual(["11:30 am – 12:00 pm", "12:00 – 12:30 pm"]);
+    expect(choices(r).slice(0, 2).map((c) => ("description" in c ? c.description : ""))).toEqual(["Morning", "Afternoon"]);
+    expect(r?.text).toContain("may move by up to 15 minutes");
+    const summary = await typed(deps, { service: "Consultation", stylist: "Dr. Arjun Pillai", date: "2026-12-21", time: "16:00" });
+    expect(summary?.text).toContain("*Time:* 4:00 pm\n");
+    expect(summary?.text).toContain("may move by up to 15 minutes");
+    expect(confirmedStart(summary!.text, "2026-12-21 16:00")).toBe(true);
+  });
+
+  it("sends two or three choices as buttons, more as a list", async () => {
+    const { deps } = clinic();
+    const branches = await typed(deps, { service: "Consultation" });
+    expect(branches?.payload).toMatchObject({ kind: "buttons" });
+    expect(titles(branches)).toEqual(["Aluva", "Thrissur"]);
+    expect((await typed(deps, { service: "Consultation", branch: "Aluva" }))?.payload).toMatchObject({ kind: "list" });
   });
 });
 
@@ -353,7 +424,7 @@ describe("rescheduling", () => {
     const { deps, own, tap, run } = await booked();
     let r = await answerTap(deps, "ai:menu:move", "en", ctx, run);
     expect(r).toMatchObject({ step: "date", text: expect.stringContaining("Dr. Arjun Pillai") });
-    r = await tap(await tap(r, "Tue 22 Dec"), "10:00 am");
+    r = await tap(await tap(r, "Tue 22 Dec"), "10:00 – 10:30 am");
     expect(r?.text).toContain("*Was:* Monday, 21 December, 11:00 am");
     expect(titles(r)).toEqual(["Yes, move it", "Another time", "Keep it as it is"]);
     expect((await tap(r, "Keep it as it is"))?.text).toContain("stays as it is");
@@ -367,9 +438,9 @@ describe("rescheduling", () => {
   it("can change the doctor, and its own old time doesn't block it", async () => {
     const { deps, own, tap, run } = await booked();
     const dates = await answerTap(deps, "ai:manage:move", "en", ctx, run);
-    expect(titles(await tap(dates, "Mon 21 Dec"))).toContain("11:00 am");
+    expect(titles(await tap(dates, "Mon 21 Dec"))).toContain("11:00 – 11:30 am");
     let r = await tap(await tap(dates, "Change doctor"), "Dr. Rohan Mathew");
-    r = await tap(await tap(r, "Mon 21 Dec"), "11:00 am");
+    r = await tap(await tap(r, "Mon 21 Dec"), "11:00 – 11:30 am");
     await tap(r, "Yes, move it");
     expect(own).toMatchObject([{ doctor_id: ROHAN }]);
   });

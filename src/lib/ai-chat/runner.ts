@@ -67,7 +67,7 @@ import {
 } from "./booking";
 import { converse, type BookingDays } from "./conversation";
 import { buttonsAsText, customerLang, expandTap, replyButtons, replyLang, type Lang } from "./buttons";
-import { answerTap, nextStep, pickFromCall, type FlowContext, type FlowReply } from "./flow";
+import { answerTap, askedForNote, nextStep, noteFrom, pickFromCall, type FlowContext, type FlowReply } from "./flow";
 import { loadDeps } from "@/lib/booking/runner";
 import { parseBookingConfig, type BookingConfig } from "@/lib/booking/settings";
 import { withClinic } from "@/lib/booking/clinic";
@@ -500,11 +500,24 @@ async function run({ accountId, conversationId, contactId, text, replyId, metaMe
       const since = (reset?.ai_context_since as string | null | undefined) ?? null;
       let history = db
         .from("messages")
-        .select("sender_type, content_text, created_at")
+        .select("sender_type, content_text, interactive_payload, created_at")
         .eq("conversation_id", conversationId);
       if (since) history = history.gt("created_at", since);
       const { data: recent } = await history.order("created_at", { ascending: false }).limit(20);
       const { turns, lastShown } = readHistory((recent ?? []) as HistoryRow[]);
+      // A typed answer to "reason for your visit?": on to the summary, no model needed.
+      const lastSent = ((recent ?? []) as HistoryRow[]).find((m) => m.sender_type !== "customer");
+      const forNote = replyId ? null : askedForNote(lastSent?.interactive_payload);
+      if (forNote) {
+        const next = await nextStep(await tools.load(), { ...forNote, note: noteFrom(text) }, flowContext).catch((err) => {
+          console.error("[ai-chat] reason step failed, asking the model:", err);
+          return null;
+        });
+        if (next) {
+          await sendAsBot(db, accountId, conversationId, next.text, next.payload);
+          return { replied: true, handedOff: false };
+        }
+      }
       if (!turns.length) turns.push({ role: "user", content: text });
       // A tapped time: give the model its doctor and exact start too.
       const last = turns[turns.length - 1];

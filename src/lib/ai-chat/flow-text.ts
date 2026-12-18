@@ -23,14 +23,18 @@ export function fullDay(day: string, tz: string, lang: Lang): string {
 }
 
 const en = {
-  label: { service: "Service", branch: "Branch", date: "Date", time: "Time", name: "Name", was: "Was" },
+  label: { service: "Service", branch: "Branch", date: "Date", time: "Time", name: "Name", note: "Reason", was: "Was" },
 
   askService: "Which service would you like?",
   askBranch: "Which branch suits you?",
   askDoctor: (w: string) => `Which ${w.toLowerCase()} would you like to see?`,
   askDate: "Which date works for you?",
   askTime: "Which time works for you?",
+  timeVaries: (n: number) => `⏱️ Please note, your time may move by up to ${n} minutes either way, depending on the day's schedule.`,
   askName: "What name should I book it under?",
+  askNote: "What's the reason for your visit? A few words is enough, or tap Skip.",
+  skip: "Skip",
+  period: { morning: "Morning", afternoon: "Afternoon", evening: "Evening" },
   askWhich: "Which appointment would you like to change?",
 
   chooseService: "Choose a service",
@@ -87,14 +91,18 @@ const en = {
 export const FLOW_TEXT: Record<Lang, typeof en> = {
   en,
   ml: {
-    label: { service: "സേവനം", branch: "ബ്രാഞ്ച്", date: "തീയതി", time: "സമയം", name: "പേര്", was: "മുമ്പ്" },
+    label: { service: "സേവനം", branch: "ബ്രാഞ്ച്", date: "തീയതി", time: "സമയം", name: "പേര്", note: "കാരണം", was: "മുമ്പ്" },
 
     askService: "ഏത് സേവനമാണ് വേണ്ടത്?",
     askBranch: "ഏത് ബ്രാഞ്ചാണ് സൗകര്യം?",
     askDoctor: (w) => (w === "Doctor" ? "ഏത് ഡോക്ടറെയാണ് കാണേണ്ടത്?" : `ഏത് ${w} വേണം?`),
     askDate: "ഏത് തീയതിയാണ് സൗകര്യം?",
     askTime: "ഏത് സമയമാണ് സൗകര്യം?",
+    timeVaries: (n) => `⏱️ ശ്രദ്ധിക്കുക, അന്നത്തെ തിരക്കനുസരിച്ച് സമയം ${n} മിനിറ്റ് വരെ മുന്നോട്ടോ പിന്നോട്ടോ മാറാം.`,
     askName: "ആരുടെ പേരിലാണ് ബുക്ക് ചെയ്യേണ്ടത്?",
+    askNote: "എന്താണ് വരുന്നതിന്റെ കാരണം? ചുരുക്കി പറഞ്ഞാൽ മതി, അല്ലെങ്കിൽ ഒഴിവാക്കുക അമർത്തുക.",
+    skip: "ഒഴിവാക്കുക",
+    period: { morning: "രാവിലെ", afternoon: "ഉച്ചയ്ക്ക്", evening: "വൈകുന്നേരം" },
     askWhich: "ഏത് അപ്പോയിന്റ്മെന്റാണ് മാറ്റേണ്ടത്?",
 
     chooseService: "സേവനങ്ങൾ കാണൂ",
@@ -148,14 +156,18 @@ export const FLOW_TEXT: Record<Lang, typeof en> = {
     noTimes: (s, n) => `ക്ഷമിക്കണം, അടുത്ത ${n} ദിവസത്തേക്ക് ${s} ഒഴിവില്ല.`,
   },
   hi: {
-    label: { service: "सेवा", branch: "ब्रांच", date: "तारीख", time: "समय", name: "नाम", was: "पहले" },
+    label: { service: "सेवा", branch: "ब्रांच", date: "तारीख", time: "समय", name: "नाम", note: "कारण", was: "पहले" },
 
     askService: "आपको कौन सी सेवा चाहिए?",
     askBranch: "कौन सी ब्रांच ठीक रहेगी?",
     askDoctor: (w) => `आप किस ${staffWord("hi", w)} से मिलना चाहेंगे?`,
     askDate: "कौन सी तारीख ठीक रहेगी?",
     askTime: "कौन सा समय ठीक रहेगा?",
+    timeVaries: (n) => `⏱️ कृपया ध्यान दें, दिन के शेड्यूल के अनुसार समय ${n} मिनट तक आगे-पीछे हो सकता है।`,
     askName: "किस नाम से बुक करूँ?",
+    askNote: "आने का कारण क्या है? कुछ शब्दों में बताएँ, या छोड़ें दबाएँ।",
+    skip: "छोड़ें",
+    period: { morning: "सुबह", afternoon: "दोपहर", evening: "शाम" },
     askWhich: "कौन सी अपॉइंटमेंट बदलनी है?",
 
     chooseService: "सेवा चुनें",

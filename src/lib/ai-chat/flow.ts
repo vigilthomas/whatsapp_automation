@@ -1,7 +1,7 @@
 // ============================================================
 // AI assistant — booking one small choice at a time.
 //
-//   service → branch → doctor → date → time → summary → booked
+//   service → branch → doctor → date → time → name → reason → summary → booked
 //
 // `nextStep` looks at what is already known and asks for the first thing
 // that isn't, as a WhatsApp list. A step with only one possible answer is
@@ -17,6 +17,11 @@
 // its ids and free times are read again on every step. A choice that is no
 // longer possible is dropped with a one-line note, and that step is asked
 // again.
+//
+// A step with three choices or fewer goes out as buttons, not a list to
+// open (`list`). Times read as ranges ("2:30 – 2:45 pm", the clinic's time
+// between appointments) with the part of the day under them. The reason
+// for the visit is optional: one Skip button, or they type it.
 //
 // Ids are short prefixes of the database ids, looked up only among this
 // account's services, doctors and branches and this contact's own
@@ -49,6 +54,8 @@ export interface Pick {
   /** Moving this appointment instead of booking a new one. */
   appointment?: string;
   name?: string;
+  /** The reason for the visit, typed by them; "-" when they skipped it. */
+  note?: string;
   /** First row of a long list. */
   from?: string;
   /** Not a choice but a command. */
@@ -56,7 +63,7 @@ export interface Pick {
 }
 
 export interface FlowReply {
-  step: "service" | "branch" | "doctor" | "date" | "time" | "name" | "summary" | "done";
+  step: "service" | "branch" | "doctor" | "date" | "time" | "name" | "note" | "summary" | "done";
   text: string;
   /** The same text with its list or buttons; null when there is nothing to tap. */
   payload: InteractiveMessagePayload | null;
@@ -82,12 +89,19 @@ const KEYS = {
   after: "f",
   appointment: "a",
   name: "n",
+  note: "r",
   from: "p",
   go: "g",
 } as const satisfies Record<keyof Pick, string>;
 const FIELDS = Object.keys(KEYS) as (keyof Pick)[];
 const SHORTENED: ReadonlySet<keyof Pick> = new Set(["service", "branch", "doctor", "appointment"]);
 const short = (id: string) => id.slice(0, 8);
+/** Typed by the customer: kept in the id, shortened to this many characters. */
+const TYPED = { name: 40, note: 60 } as const;
+/** `note` when they chose not to give a reason. */
+export const SKIPPED = "-";
+/** The time they get may move by this much either way; said with the times and the summary. */
+export const TIME_VARIES_MIN = 15;
 
 function idOf(pick: Pick): string {
   return (
@@ -95,7 +109,7 @@ function idOf(pick: Pick): string {
     FIELDS.flatMap((k) => {
       const v = pick[k];
       if (!v) return [];
-      return [`${KEYS[k]}=${SHORTENED.has(k) ? short(v) : k === "name" ? v.replace(/[|\n]/g, " ").slice(0, 40) : v}`];
+      return [`${KEYS[k]}=${SHORTENED.has(k) ? short(v) : k in TYPED ? v.replace(/[|\n]/g, " ").slice(0, TYPED[k as keyof typeof TYPED]) : v}`];
     }).join("|")
   );
 }
@@ -143,6 +157,7 @@ export function pickFromCall(deps: AiDeps, call: ToolCall, lang: Lang): { pick: 
       after: clock(call.after),
       appointment: call.appointment.trim() || undefined,
       name: call.name.trim() || undefined,
+      note: call.note?.trim() || undefined,
     },
     notes,
   };
@@ -198,6 +213,13 @@ export async function nextStep(allDeps: AiDeps, asked: Pick, ctx: FlowContext, g
     pick.date = undefined;
   }
   const clock = (time: string) => timeLabel(zonedInstant(pick.date ?? today, minutesOf(time), tz), tz);
+  // "2:30 – 2:45 pm": from the start to the next one on the clinic's grid.
+  const range = (time: string) => {
+    const [from, to] = [clock(time), clock(hhmm(minutesOf(time) + deps.config.slotMinutes))];
+    const half = (s: string) => s.slice(-2);
+    return half(from) === half(to) ? `${from.slice(0, -3)} – ${to}` : `${from} – ${to}`;
+  };
+  const period = (time: string) => t.period[time < "12:00" ? "morning" : time < "16:00" ? "afternoon" : "evening"];
 
   // 1. Service
   const service = byId(deps.services, pick.service) ?? (deps.services.length === 1 ? deps.services[0] : undefined);
@@ -379,11 +401,11 @@ export async function nextStep(allDeps: AiDeps, asked: Pick, ctx: FlowContext, g
       step: "time",
       pick: { ...rest, from },
       above: [...notes, context(service.name, whom, day(pick.date))],
-      question: t.askTime,
+      question: `${t.askTime}\n\n${t.timeVaries(TIME_VARIES_MIN)}`,
       button: BUTTON_LABELS[lang].chooseTime,
       rows: times.map((x) => ({
-        title: clock(x.time),
-        description: pick.doctor === "any" ? people.find((d) => d.id === x.doctor)?.name : undefined,
+        title: range(x.time),
+        description: [period(x.time), pick.doctor === "any" ? people.find((d) => d.id === x.doctor)?.name : null].filter(Boolean).join(" · "),
         pick: { ...rest, time: x.time, ...(x.doctor ? { doctor: x.doctor } : {}) },
       })),
       extras: [{ title: t.changeDate, pick: { ...rest, date: undefined } }, ...otherDoctor],
@@ -392,15 +414,24 @@ export async function nextStep(allDeps: AiDeps, asked: Pick, ctx: FlowContext, g
     });
   }
 
-  // 6. The name if we don't have one, then the summary to say yes to
+  // 6. The name if we don't have one, the reason for the visit, then the summary to say yes to
   const taker = people.find((d) => d.id === slot.doctor);
   const at = branchName(taker?.branch_id);
   const name = pick.name || ctx.customerName;
   const date = day(pick.date);
+  const known = context(service.name, [taker?.name, at].filter(Boolean).join(" – "), date, clock(slot.time));
   if (!moving && !name) {
-    const known = context(service.name, [taker?.name, at].filter(Boolean).join(" – "), date, clock(slot.time));
     return { step: "name", text: [...notes, known, "", t.askName].join("\n"), payload: null };
   }
+  const done: Pick = { ...pick, doctor: taker?.id, after: undefined, from: undefined, go: undefined };
+  if (!moving && !pick.note) {
+    return reply("note", {
+      kind: "buttons",
+      body: [...notes, known, "", t.askNote].join("\n").trim(),
+      buttons: [{ id: idOf({ ...done, note: SKIPPED }), title: t.skip }],
+    });
+  }
+  const note = pick.note && pick.note !== SKIPPED ? pick.note : undefined;
   const line = (label: string, value: string | undefined | null) => (value ? [`*${label}:* ${value}`] : []);
   const was = moving ? new Date(moving.starts_at) : null;
   const body = [
@@ -414,10 +445,12 @@ export async function nextStep(allDeps: AiDeps, asked: Pick, ctx: FlowContext, g
     ...line(t.label.date, date),
     ...line(t.label.time, clock(slot.time)),
     ...(moving ? [] : line(t.label.name, name)),
+    ...line(t.label.note, note),
+    "",
+    t.timeVaries(TIME_VARIES_MIN),
     "",
     moving ? t.shallMove : t.shallBook,
   ].join("\n");
-  const done: Pick = { ...pick, doctor: taker?.id, after: undefined, from: undefined, go: undefined };
   const [yes, change, no] = BUTTON_LABELS[lang][moving ? "move" : "book"];
   return reply("summary", {
     kind: "buttons",
@@ -428,6 +461,45 @@ export async function nextStep(allDeps: AiDeps, asked: Pick, ctx: FlowContext, g
       { id: idOf({ lang, appointment: pick.appointment, go: "no" }), title: no },
     ],
   });
+}
+
+// ------------------------------------------------------------ the reason for the visit
+
+/** Words that mean "no reason to give" (lower case, punctuation removed). */
+const NO_NOTE = new Set([
+  "skip", "no", "nope", "nothing", "none", "nil", "na", "no reason", "nothing special",
+  "illa", "venda", "onnum illa", "onnumilla", "ഇല്ല", "വേണ്ട", "ഒന്നുമില്ല", "ഒന്നും ഇല്ല", "ഒഴിവാക്കുക",
+  "nahi", "nahin", "kuch nahi", "नहीं", "कुछ नहीं", "छोड़ें",
+]);
+
+/**
+ * The choices a "reason for your visit?" message was asked with, read from
+ * its Skip button; null for any other message. So a typed answer to it
+ * ("Cold") goes straight on to the summary without the model, which could
+ * drop the reason and make the question come back.
+ */
+export function askedForNote(payload: unknown): Pick | null {
+  const p = payload as { kind?: unknown; buttons?: { id?: unknown }[] } | null;
+  if (p?.kind !== "buttons" || p.buttons?.length !== 1 || typeof p.buttons[0].id !== "string") return null;
+  const pick = readTap(p.buttons[0].id);
+  return pick?.note === SKIPPED ? { ...pick, note: undefined } : null;
+}
+
+/** Their typed answer as the reason; SKIPPED when it only says no. */
+export function noteFrom(text: string): string {
+  const said = text.replace(/\s+/g, " ").trim();
+  const bare = said.toLowerCase().replace(/[.!,?…]/g, "").trim();
+  return !bare || NO_NOTE.has(bare) ? SKIPPED : said.slice(0, TYPED.note);
+}
+
+/** The reason on a summary's "*Reason:*" line (any language), or "". */
+export function noteInSummary(shown: string): string {
+  const labels = Object.values(FLOW_TEXT).map((t) => t.label.note);
+  for (const line of shown.split("\n")) {
+    const m = /^\*([^*:]+):\*\s*(.+)$/.exec(line.trim());
+    if (m && labels.includes(m[1].trim())) return m[2].trim();
+  }
+  return "";
 }
 
 // ------------------------------------------------------------ taps
@@ -469,6 +541,7 @@ export async function answerTap(
     name: pick.name ?? "",
     appointment: pick.appointment ?? "",
     after: "",
+    note: pick.note && pick.note !== SKIPPED ? pick.note : "",
   });
   const tz = deps.config.timezone;
   const when = `${fullDay(pick.date, tz, pick.lang)}, ${timeLabel(zonedInstant(pick.date, minutesOf(pick.time), tz), tz)}`;
@@ -571,6 +644,11 @@ function list({
   ];
   // Notes, then what is chosen so far (the last one), then the question, a blank line between each.
   const parts = [above.slice(0, -1).filter(Boolean).join("\n"), above.at(-1), question].filter(Boolean);
+  // Three choices or fewer: buttons to tap at once, when every label fits on one.
+  const all = [...shown, ...others];
+  if (all.length <= INTERACTIVE_LIMITS.maxButtons && all.every((r) => r.title.length <= INTERACTIVE_LIMITS.buttonTitleMaxLength)) {
+    return reply(step, { kind: "buttons", body: parts.join("\n\n"), buttons: all.map((r) => ({ id: idOf(r.pick), title: r.title })) });
+  }
   return reply(step, {
     kind: "list",
     body: parts.join("\n\n"),
