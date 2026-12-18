@@ -3,13 +3,14 @@ import type { supabaseAdmin } from '@/lib/automations/admin-client'
 import type { AppointmentInput } from './model'
 
 /**
- * Column list + embedded display names for every appointment read.
+ * Every column + embedded display names for every appointment read.
+ * `*` rather than a list, so `token` (075) shows up once the migration
+ * has run and nothing breaks before it.
  * PostgREST resolves the FK embeds from the schema cache; the aliases
  * keep the wire shape matching `Appointment` in model.ts.
  */
 export const APPOINTMENT_SELECT =
-  'id, branch_id, doctor_id, contact_id, service, starts_at, ends_at, status, source, notes, created_at, updated_at, ' +
-  'contact:contacts(id, name, phone), doctor:doctors(id, name), branch:branches(id, name)'
+  '*, contact:contacts(id, name, phone), doctor:doctors(id, name), branch:branches(id, name)'
 
 /**
  * Every FK in a payload must point inside the caller's account. The

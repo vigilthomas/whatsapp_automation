@@ -5,11 +5,11 @@ const B = (id: string) => ({ id, name: id.toUpperCase() })
 const ALL = [B('b1'), B('b2'), B('b3')]
 
 describe('parseFilters', () => {
-  it('defaults to today with no branch', () => {
-    expect(parseFilters(new URLSearchParams(''))).toEqual({ preset: 'today', branch: null })
+  it('defaults to the last 30 days with no branch', () => {
+    expect(parseFilters(new URLSearchParams(''))).toEqual({ preset: 'last30', branch: null })
   })
-  it('falls back to today for an unknown preset', () => {
-    expect(parseFilters(new URLSearchParams('range=bogus')).preset).toBe('today')
+  it('falls back to the default for an unknown preset', () => {
+    expect(parseFilters(new URLSearchParams('range=bogus')).preset).toBe('last30')
   })
   it('keeps valid custom dates and drops invalid ones', () => {
     const f = parseFilters(new URLSearchParams('range=custom&from=2026-11-01&to=nope'))
@@ -22,7 +22,7 @@ describe('parseFilters', () => {
 
 describe('filtersToQuery', () => {
   it('is empty for the defaults', () => {
-    expect(filtersToQuery({ preset: 'today', branch: null })).toBe('')
+    expect(filtersToQuery({ preset: 'last30', branch: null })).toBe('')
   })
   it('round-trips through parseFilters', () => {
     const f = { preset: 'custom' as const, from: '2026-11-01', to: '2026-11-09', branch: 'b2' }

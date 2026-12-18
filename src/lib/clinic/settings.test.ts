@@ -16,6 +16,9 @@ describe("parseClinicSettings", () => {
 
   it("keeps the time between appointments within limits", () => {
     expect(parseClinicSettings({}).slotMinutes).toBe(30);
+    // The clinic code of booking tokens: letters and digits, upper case, at most 6.
+    expect(parseClinicSettings({}).code).toBe("");
+    expect(parseClinicSettings({ code: " dt-c 32 clinic" }).code).toBe("DTC32C");
     expect(parseClinicSettings({ slotMinutes: 45 }).slotMinutes).toBe(45);
     expect(parseClinicSettings({ slotMinutes: 1 }).slotMinutes).toBe(5);
     expect(parseClinicSettings({ slotMinutes: "45" }).slotMinutes).toBe(30);

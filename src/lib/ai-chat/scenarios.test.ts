@@ -350,7 +350,7 @@ describe("AI chat assistant — multi-scenario & multi-order tests", () => {
   it("includes Malayalam/Manglish & reminder/confirm instructions in the system prompt", () => {
     const prompt = buildSystemPrompt({
       clinicName: "Dr. 32 Dental",
-      clinic: { slotMinutes: 30,
+      clinic: { slotMinutes: 30, code: "",
         hours: {
           "0": { open: false, start: "09:00", end: "18:00" },
           "1": { open: true, start: "09:00", end: "18:00" },

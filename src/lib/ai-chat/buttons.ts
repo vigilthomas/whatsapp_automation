@@ -6,7 +6,8 @@
 //   times  — a WhatsApp list of the free times just looked up
 //   book / move / cancel — yes, change, no under a summary
 //   manage — a list under an appointment shown: keep, move, cancel, more
-//   menu   — a list of what next, after something is done
+//   menu   — buttons after something is done: book, more options, no thanks;
+//            "More options" answers with the list of everything else
 //
 // A tap comes back through the webhook as an ordinary message whose text
 // is the label, so typing still works and the model needs nothing new.
@@ -41,12 +42,13 @@ export function replyLang(text: string): Lang {
 type OptionKey = "keep" | "book" | "mine" | "move" | "cancel" | "services" | "doctors" | "hours" | "done";
 
 /**
- * The two menus are lists, not buttons: WhatsApp allows three buttons, and
- * these offer more. The quick yes / no questions stay as buttons.
+ * Lists, not buttons: WhatsApp allows three buttons, and these offer more.
+ * "Anything else?" is three buttons (`menuButtons`) so "No, nothing else"
+ * is right there; its "More options" opens the `more` list.
  */
-const OPTION_LISTS: Record<"manage" | "menu", OptionKey[]> = {
+const OPTION_LISTS: Record<"manage" | "more", OptionKey[]> = {
   manage: ["keep", "move", "cancel", "book", "services", "doctors", "hours", "done"],
-  menu: ["book", "mine", "move", "cancel", "services", "doctors", "hours", "done"],
+  more: ["mine", "move", "cancel", "services", "doctors", "hours", "done"],
 };
 
 interface Labels {
@@ -56,6 +58,8 @@ interface Labels {
   /** The buttons that open the lists. */
   chooseTime: string;
   chooseOption: string;
+  /** The middle button of "Anything else?". */
+  moreOptions: string;
   options: Record<OptionKey, string>;
 }
 
@@ -67,6 +71,7 @@ export const BUTTON_LABELS: Record<Lang, Labels> = {
     cancel: ["Yes, cancel it", "Reschedule instead", "No, keep it"],
     chooseTime: "Choose a time",
     chooseOption: "Choose an option",
+    moreOptions: "More options",
     options: {
       keep: "Keep it",
       book: "Book new appointment",
@@ -85,6 +90,7 @@ export const BUTTON_LABELS: Record<Lang, Labels> = {
     cancel: ["അതെ, റദ്ദാക്കൂ", "സമയം മാറ്റണം", "റദ്ദാക്കേണ്ട"],
     chooseTime: "സമയം തിരഞ്ഞെടുക്കൂ",
     chooseOption: "തിരഞ്ഞെടുക്കൂ",
+    moreOptions: "മറ്റ് ഓപ്ഷനുകൾ",
     options: {
       keep: "ഞാൻ വരും",
       book: "പുതിയ ബുക്കിംഗ്",
@@ -103,6 +109,7 @@ export const BUTTON_LABELS: Record<Lang, Labels> = {
     cancel: ["हाँ, रद्द करें", "समय बदलें", "रद्द न करें"],
     chooseTime: "समय चुनें",
     chooseOption: "विकल्प चुनें",
+    moreOptions: "और विकल्प",
     options: {
       keep: "मैं आऊँगा/आऊँगी",
       book: "नई बुकिंग",
@@ -211,6 +218,20 @@ export function optionsList(body: string, set: keyof typeof OPTION_LISTS, lang: 
   };
 }
 
+/** "Anything else?": book, more options, or done; the reply to "More options" is the `more` list. */
+export function menuButtons(body: string, lang: Lang): InteractiveMessagePayload {
+  const labels = BUTTON_LABELS[lang];
+  return {
+    kind: "buttons",
+    body,
+    buttons: [
+      { id: "ai:menu:book", title: labels.options.book },
+      { id: "ai:menu:more", title: labels.moreOptions },
+      { id: "ai:menu:done", title: labels.options.done },
+    ],
+  };
+}
+
 /** The reply as a WhatsApp button or list message; null → send it as text. */
 export function replyButtons(reply: string, asked: ButtonSet | undefined, steps: readonly ConverseStep[]): InteractiveMessagePayload | null {
   const set = buttonSet(reply, asked, steps);
@@ -219,7 +240,9 @@ export function replyButtons(reply: string, asked: ButtonSet | undefined, steps:
   let payload: InteractiveMessagePayload;
   if (set === "times") {
     payload = { kind: "list", body: reply, button_label: labels.chooseTime, sections: timeSections(offeredDays(steps), replyLang(reply)) };
-  } else if (set === "menu" || set === "manage") {
+  } else if (set === "menu") {
+    payload = menuButtons(reply, replyLang(reply));
+  } else if (set === "manage") {
     payload = optionsList(reply, set, replyLang(reply));
   } else {
     payload = { kind: "buttons", body: reply, buttons: labels[set].map((title, i) => ({ id: `ai:${set}:${i + 1}`, title })) };

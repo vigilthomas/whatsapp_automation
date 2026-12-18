@@ -12,7 +12,8 @@ import { OUT_OF_SCOPE_MESSAGE, rowInScope, scopeFilter } from '@/lib/auth/data-s
 // role write after an explicit role check + account scope.
 //
 // Query params: from / to (ISO, inclusive/exclusive on starts_at),
-// branch_id, doctor_id, status. Without from/to the list is capped
+// branch_id, doctor_id, contact_id (one patient's visits), status.
+// Without from/to the list is capped
 // at the most recent 200 rows so a bare call stays cheap.
 //
 // Data scope (Access control → Data access): the role may be limited
@@ -31,6 +32,7 @@ export async function GET(request: Request) {
     const to = url.searchParams.get('to')
     const branchId = url.searchParams.get('branch_id')
     const doctorId = url.searchParams.get('doctor_id')
+    const contactId = url.searchParams.get('contact_id')
     const status = url.searchParams.get('status')
 
     let q = supabase.from('appointments').select(APPOINTMENT_SELECT)
@@ -38,6 +40,7 @@ export async function GET(request: Request) {
     if (to) q = q.lt('starts_at', to)
     if (branchId) q = q.eq('branch_id', branchId)
     if (doctorId) q = q.eq('doctor_id', doctorId)
+    if (contactId) q = q.eq('contact_id', contactId)
     if (status) q = q.eq('status', status)
     if (scope) q = q.in(scope.column, scope.values)
     q = q.order('starts_at', { ascending: !!from })

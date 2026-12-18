@@ -32,6 +32,7 @@ import {
   WEEKDAYS,
   minutesOf,
   parseClinicSettings,
+  tokenCode,
   type ClinicSettings,
   type DayHours,
   type Weekday,
@@ -205,6 +206,18 @@ export function ClinicPanel() {
                 );
               })}
             </ul>
+          </SectionCard>
+
+          <SectionCard title={t("code")}>
+            <p className="text-xs text-muted-foreground">{t("codeHint")}</p>
+            <Input
+              value={draft.code}
+              onChange={(e) => setDraft((d) => ({ ...d, code: tokenCode(e.target.value) }))}
+              aria-label={t("code")}
+              placeholder="DTC"
+              maxLength={6}
+              className="w-40 uppercase"
+            />
           </SectionCard>
 
           <SectionCard title={t("slotMinutes")}>

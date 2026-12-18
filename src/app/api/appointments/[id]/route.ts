@@ -7,7 +7,7 @@ import { APPOINTMENT_SELECT, DOUBLE_BOOKED, assertBranchOpen, assertRefsInAccoun
 import { OUT_OF_SCOPE_MESSAGE, rowInScope, scopeFilter, type ScopeFilter } from '@/lib/auth/data-scope'
 import type { PermissionContext } from '@/lib/auth/permission-guard'
 
-// Update / delete one appointment. Both the permission check (write /
+// Read / update / delete one appointment. Both the permission check (write /
 // delete on `appointments`) and the `account_id` scope live here
 // because the service-role client bypasses RLS.
 
@@ -40,6 +40,29 @@ async function checkExisting(
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   if (!data || !rowInScope(scope, data)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   return { scope, row: data }
+}
+
+/** One appointment, for the side panel; outside the role's data scope it reads as 404. */
+export async function GET(_request: Request, { params }: Params) {
+  const { id } = await params
+  let ctx
+  try {
+    ctx = await requirePermission('appointments', 'read')
+  } catch (err) {
+    return toErrorResponse(err)
+  }
+  const admin = supabaseAdmin()
+  const existing = await checkExisting(admin, ctx, id)
+  if (existing instanceof NextResponse) return existing
+  const { data, error } = await admin
+    .from('appointments')
+    .select(APPOINTMENT_SELECT)
+    .eq('id', id)
+    .eq('account_id', ctx.accountId)
+    .maybeSingle()
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  return NextResponse.json({ appointment: data })
 }
 
 export async function PATCH(request: Request, { params }: Params) {

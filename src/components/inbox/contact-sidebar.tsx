@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { format } from "date-fns";
 import { useTranslations } from "next-intl";
-import { avatarColor, initialsOf } from "@/components/dashboard/clinic-widgets";
+import { avatarColor, initialsOf } from "@/lib/avatar";
 import { conversationState } from "@/components/inbox/conversation-list";
 import Link from "next/link";
 

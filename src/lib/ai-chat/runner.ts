@@ -336,7 +336,8 @@ function ownBookings(db: Db, accountId: string, contactId: string, deps: Pick<Ai
       const since = new Date(Date.now() - OWN_HISTORY_DAYS * 86_400_000).toISOString();
       const { data, error } = await db
         .from("appointments")
-        .select("id, service, doctor_id, branch_id, starts_at, ends_at, status")
+        // `*`: token (075) when the migration has run, and no error before it.
+        .select("*")
         .eq("account_id", accountId)
         .eq("contact_id", contactId)
         .gte("starts_at", since)
@@ -617,9 +618,32 @@ async function sendAsBot(db: Db, accountId: string, conversationId: string, text
 }
 
 /**
+ * The token of the booking just made at `start` ("YYYY-MM-DD HH:MM", the
+ * business's time), e.g. DTC-ALU-26-0001; null before migration 075.
+ */
+async function bookedToken(db: Db, accountId: string, contactId: string, start: string, timeZone: string): Promise<string | null> {
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})/.exec(start.trim());
+  if (!m) return null;
+  const { data } = await db
+    .from("appointments")
+    // `*`: no error before 075, when there's no token column.
+    .select("*")
+    .eq("account_id", accountId)
+    .eq("contact_id", contactId)
+    .eq("starts_at", zonedInstant(m[1], Number(m[2]) * 60 + Number(m[3]), timeZone).toISOString())
+    .neq("status", "cancelled")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const token = (data as { token?: unknown } | null)?.token;
+  return typeof token === "string" && token ? token : null;
+}
+
+/**
  * Send the approved `appointment_confirmed` WhatsApp template (if the
  * account has one) right after the AI books an appointment, filling
- * {{time}}, {{service}}, {{token_num}}, etc. from the booking.
+ * {{time}}, {{service}}, {{token_num}} (the booking's token), etc. from
+ * the booking.
  */
 async function sendAppointmentConfirmedTemplate(
   db: Db,
@@ -648,24 +672,13 @@ async function sendAppointmentConfirmedTemplate(
   let params: string[] = [];
   if (keys.length > 0) {
     const day = startStr.trim().slice(0, 10);
-    // The token is the booking's number among that day's appointments —
-    // the business's own day (a UTC day would split an Indian morning
-    // across two dates), cancelled ones not counted.
-    const { count } = /^\d{4}-\d{2}-\d{2}$/.test(day)
-      ? await db
-          .from("appointments")
-          .select("id", { count: "exact", head: true })
-          .eq("account_id", accountId)
-          .neq("status", "cancelled")
-          .gte("starts_at", zonedInstant(day, 0, timeZone).toISOString())
-          .lt("starts_at", zonedInstant(addDays(day, 1), 0, timeZone).toISOString())
-      : { count: 1 };
-    const tokenNum = String(Math.max(1, count ?? 1));
+    const tokenNum = (await bookedToken(db, accountId, contactId, startStr, timeZone)) ?? (await dayNumber(day));
     const displayTime = booked?.date && booked?.time ? `${booked.date}, ${booked.time}` : booked?.time || startStr;
     const overrides: Record<string, string> = {
       time: displayTime,
       service: booked?.service ?? "",
       token_num: tokenNum,
+      token: tokenNum,
       ...(booked?.stylist ? { doctor: booked.stylist, stylist: booked.stylist } : {}),
     };
     if (named) {
@@ -675,6 +688,25 @@ async function sendAppointmentConfirmedTemplate(
     } else {
       params = [displayTime, booked?.service ?? "", tokenNum].slice(0, keys.length);
     }
+  }
+
+  /**
+   * Before migration 075 there's no token: the booking's number among that
+   * day's appointments instead, as before — the business's own day (a UTC
+   * day would split an Indian morning across two dates), cancelled ones not
+   * counted.
+   */
+  async function dayNumber(day: string): Promise<string> {
+    const { count } = /^\d{4}-\d{2}-\d{2}$/.test(day)
+      ? await db
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("account_id", accountId)
+          .neq("status", "cancelled")
+          .gte("starts_at", zonedInstant(day, 0, timeZone).toISOString())
+          .lt("starts_at", zonedInstant(addDays(day, 1), 0, timeZone).toISOString())
+      : { count: 1 };
+    return String(Math.max(1, count ?? 1));
   }
 
   const sent = await sendMessageToConversation(db, accountId, {

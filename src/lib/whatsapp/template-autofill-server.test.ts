@@ -28,14 +28,14 @@ describe('loadAutofillContext', () => {
   it("gathers the contact, their next booking, the business name and timezone, pinned to the account", async () => {
     const { db, calls } = fakeDb({
       contacts: { name: 'Asha', phone: '+91 1', email: null },
-      appointments: { starts_at: '2026-11-22T04:30:00Z', service: 'Cut', doctor: { name: 'Neha' }, branch: { name: 'Edapally' } },
+      appointments: { starts_at: '2026-11-22T04:30:00Z', service: 'Cut', token: 'GLM-26-0007', doctor: { name: 'Neha' }, branch: { name: 'Edapally' } },
       app_branding: { title: 'Dr.32' },
       booking_settings: { config: { timezone: 'Asia/Kolkata' } },
     })
     const ctx = await loadAutofillContext(db, 'acc', 'c1')
     expect(ctx).toEqual({
       contact: { name: 'Asha', phone: '+91 1', email: null },
-      appointment: { starts_at: '2026-11-22T04:30:00Z', service: 'Cut', doctor: 'Neha', branch: 'Edapally' },
+      appointment: { starts_at: '2026-11-22T04:30:00Z', service: 'Cut', token: 'GLM-26-0007', doctor: 'Neha', branch: 'Edapally' },
       business: 'Dr.32',
       tz: 'Asia/Kolkata',
     })

@@ -29,9 +29,8 @@ import { SettingsPanelHead } from "@/components/settings/settings-panel-head";
 import { DurationInput, useDurationLabel } from "@/components/ui/duration-input";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 
-/** `minutes`: a service's default time, shown next to a doctor's own time. */
 /** `userId`: the login behind a doctor, if any. */
-type RefOption = { id: string; name: string; minutes?: number; userId?: string };
+type RefOption = { id: string; name: string; userId?: string };
 
 /** Options for a field that points at another list. Deleted / switched-off records are left out. */
 async function loadRefOptions(type: RefType): Promise<RefOption[]> {
@@ -47,16 +46,12 @@ async function loadRefOptions(type: RefType): Promise<RefOption[]> {
     return (data.records ?? []).map((r) => ({
       id: r.id,
       name: String(r.name ?? ""),
-      minutes: typeof r.duration_min === "number" ? r.duration_min : undefined,
       userId: typeof r.user_id === "string" ? r.user_id : undefined,
     }));
   } catch {
     return [];
   }
 }
-
-/** One pick of a multi-select field when adding, e.g. a service and the doctor's time for it. */
-type Pick = { id: string; minutes: number };
 
 /**
  * Generic list + add/edit/delete UI for one clinic master-data entity.
@@ -151,20 +146,6 @@ export function MasterRecordsPanel({
       : "—";
 
   const formFields = entity.fields.filter((f) => f.form !== false);
-  // Adding several at once: the multi field becomes a checklist, and a
-  // time that defaults from it is set per pick inside that list.
-  const multiField = entity.fields.find((f) => f.multiOnCreate && isRefType(f.type));
-  const perPickTime = multiField ? formFields.find((f) => f.type === "duration" && f.defaultFrom === multiField.key) : undefined;
-
-  /** Default minutes of the record a `defaultFrom` field points at. */
-  const defaultMinutes = (field: MasterField, values: Record<string, unknown> | null | undefined) => {
-    if (!field.defaultFrom || !values) return undefined;
-    const from = entity.fields.find((f) => f.key === field.defaultFrom);
-    if (!from || !isRefType(from.type)) return undefined;
-    const id = values[from.key];
-    return refs[from.type].find((o) => o.id === id)?.minutes;
-  };
-
   function openCreate() {
     const empty: Record<string, unknown> = {};
     for (const f of formFields) {
@@ -172,11 +153,6 @@ export function MasterRecordsPanel({
         empty[f.key] = f.virtual.initial;
         continue;
       }
-      if (f === multiField) {
-        empty.picks = [] as Pick[];
-        continue;
-      }
-      if (f === perPickTime) continue;
       empty[f.key] =
         f.type === "boolean"
           ? true
@@ -205,10 +181,6 @@ export function MasterRecordsPanel({
 
   const save = useCallback(async () => {
     if (!draft) return;
-    if (!draft.id && multiField && ((draft.picks as Pick[] | undefined) ?? []).length === 0) {
-      toast.error(t("pickOne", { field: t(`fields.${multiField.labelKey}`) }));
-      return;
-    }
     const singular = t(`entitySingular.${entity.labelKey}`);
     const ok = await confirm({
       title: draft.id ? t("confirmSaveTitle", { entity: singular }) : t("confirmCreateTitle", { entity: singular }),
@@ -218,7 +190,7 @@ export function MasterRecordsPanel({
     if (!ok) return;
     setSaving(true);
     try {
-      const { id, picks, ...rest } = draft;
+      const { id, ...rest } = draft;
       const values: Record<string, unknown> = { ...rest };
       // Hidden fields are cleared, and form-only switches aren't sent.
       for (const f of formFields) {
@@ -231,12 +203,6 @@ export function MasterRecordsPanel({
         }
         if (f.virtual) delete values[f.key];
         else if (f.showIf && draft[f.showIf.key] !== f.showIf.equals) values[f.key] = null;
-      }
-      if (!id && multiField && Array.isArray(picks)) {
-        values[`${multiField.key}s`] = (picks as Pick[]).map((p) => ({
-          [multiField.key]: p.id,
-          ...(perPickTime ? { [perPickTime.key]: p.minutes || null } : {}),
-        }));
       }
       const res = await fetch(
         id ? `/api/master/${slug}/${id}` : `/api/master/${slug}`,
@@ -259,7 +225,7 @@ export function MasterRecordsPanel({
     } finally {
       setSaving(false);
     }
-  }, [draft, slug, load, t, confirm, entity.labelKey, multiField, perPickTime, refs.doctor, records]);
+  }, [draft, slug, load, t, confirm, entity.labelKey, refs.doctor, records]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -338,15 +304,8 @@ export function MasterRecordsPanel({
         return dateLabel(v);
       case "select":
         return typeof v === "string" && v ? t(`options.${field.key}.${v}`) : "—";
-      case "duration": {
-        if (typeof v === "number" && v > 0) return durationLabel(v);
-        const fallback = defaultMinutes(field, record);
-        return (
-          <span className="text-muted-foreground">
-            {fallback ? t("defaultTime", { time: durationLabel(fallback) }) : "—"}
-          </span>
-        );
-      }
+      case "duration":
+        return typeof v === "number" && v > 0 ? durationLabel(v) : <span className="text-muted-foreground">—</span>;
       case "number": {
         if (v === null || v === undefined || v === "") return <span className="text-muted-foreground">—</span>;
         const n = typeof v === "number" ? v : Number(v);
@@ -388,56 +347,8 @@ export function MasterRecordsPanel({
     downloadCsv(`${slug}.csv`, recordsToCsv(records, exportColumns(table)));
   };
 
-  const renderPicks = (field: MasterField & { type: RefType }) => {
-    const picks = (draft?.picks as Pick[] | undefined) ?? [];
-    const setPicks = (next: Pick[]) => setDraft((d) => (d ? { ...d, picks: next } : d));
-    const options = refs[field.type];
-    if (options.length === 0) {
-      return <p className="text-sm text-muted-foreground">{t("noOptions")}</p>;
-    }
-    return (
-      <div className="grid max-h-72 gap-1 overflow-y-auto rounded-lg border border-border p-1.5">
-        {options.map((o) => {
-          const pick = picks.find((p) => p.id === o.id);
-          return (
-            <div key={o.id} className={pick ? "rounded-md bg-muted/60 p-2" : "rounded-md p-2"}>
-              <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-primary"
-                  checked={!!pick}
-                  onChange={(e) =>
-                    setPicks(e.target.checked ? [...picks, { id: o.id, minutes: 0 }] : picks.filter((p) => p.id !== o.id))
-                  }
-                />
-                <span className="flex-1">{o.name}</span>
-                {o.minutes ? (
-                  <span className="text-xs text-muted-foreground">{t("defaultTime", { time: durationLabel(o.minutes) })}</span>
-                ) : null}
-              </label>
-              {pick && perPickTime ? (
-                <div className="mt-2 grid gap-1 pl-6">
-                  <span className="text-xs text-muted-foreground">{t(`fields.${perPickTime.labelKey}`)}</span>
-                  <DurationInput
-                    value={pick.minutes}
-                    onChange={(minutes) => setPicks(picks.map((p) => (p.id === o.id ? { ...p, minutes } : p)))}
-                   
-                  />
-                  <span className="text-xs text-muted-foreground">
-                    {o.minutes ? t("defaultTimeHint", { time: durationLabel(o.minutes) }) : t("defaultTimeEmpty")}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-    );
-  };
-
   const renderInput = (field: MasterField) => {
     if (!draft) return null;
-    if (!draft.id && field === multiField) return renderPicks(multiField as MasterField & { type: RefType });
     const v = draft[field.key];
     const set = (next: unknown) => setDraft((d) => (d ? { ...d, [field.key]: next } : d));
     switch (field.type) {
@@ -515,19 +426,8 @@ export function MasterRecordsPanel({
             ))}
           </NativeSelect>
         );
-      case "duration": {
-        const fallback = defaultMinutes(field, draft);
-        return (
-          <div className="grid gap-1">
-            <DurationInput value={typeof v === "number" ? v : 0} onChange={set} />
-            {field.defaultFrom ? (
-              <span className="text-xs text-muted-foreground">
-                {fallback ? t("defaultTimeHint", { time: durationLabel(fallback) }) : t("defaultTimeEmpty")}
-              </span>
-            ) : null}
-          </div>
-        );
-      }
+      case "duration":
+        return <DurationInput value={typeof v === "number" ? v : 0} onChange={set} />;
       case "date":
         return (
           <DateInput
@@ -624,16 +524,13 @@ export function MasterRecordsPanel({
           >
             {formFields
               .filter((f) => !f.showIf || draft?.[f.showIf.key] === f.showIf.equals)
-              .filter((f) => draft?.id || f !== perPickTime)
               .map((f) => (
               <div key={f.key} className="grid gap-1.5">
                 {f.virtual ? null : (
                 <Label className="text-muted-foreground">
-                  {!draft?.id && f === multiField
-                    ? t("pickMany", { field: t(`fields.${f.labelKey}`) })
-                    : f.labelIf && draft?.[f.labelIf.key] === f.labelIf.equals
-                      ? t(`fields.${f.labelIf.labelKey}`)
-                      : t(`fields.${f.labelKey}`)}
+                  {f.labelIf && draft?.[f.labelIf.key] === f.labelIf.equals
+                    ? t(`fields.${f.labelIf.labelKey}`)
+                    : t(`fields.${f.labelKey}`)}
                   {f.required && <span className="text-red-500"> *</span>}
                 </Label>
                 )}

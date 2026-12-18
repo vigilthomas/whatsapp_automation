@@ -90,11 +90,6 @@ export interface MasterField {
    */
   multiOnCreate?: true;
   /**
-   * `duration` fields: empty means "use the default time of the service
-   * picked in this field", and the form shows that default.
-   */
-  defaultFrom?: string;
-  /**
    * `user` fields: the same picker also lists bookable staff without a
    * login, saved in this other field (a `doctor` one, `form: false`)
    * instead. Exactly one of the two is set.
@@ -139,6 +134,8 @@ export const MASTER_ENTITIES: Record<MasterEntitySlug, MasterEntity> = {
     labelKey: "branches",
     fields: [
       name,
+      // Booking tokens (075): DTC-ALU-26-0001. Empty → the name's first three letters.
+      { key: "code", labelKey: "branchCode", type: "text", list: true, maxLength: 6 },
       { key: "address", labelKey: "address", type: "text", maxLength: 500 },
       { key: "city", labelKey: "city", type: "text", list: true },
       phone,
@@ -207,10 +204,12 @@ export const MASTER_ENTITIES: Record<MasterEntitySlug, MasterEntity> = {
     module: "doctor-services",
     labelKey: "doctorServices",
     orderBy: { column: "created_at", ascending: true },
+    // Its page is its own (components/master/doctor-services-panel.tsx);
+    // an empty time means the service's default.
     fields: [
       { key: "doctor_id", labelKey: "doctor", type: "doctor", required: true, list: true },
       { key: "service_id", labelKey: "service", type: "service", required: true, list: true, multiOnCreate: true },
-      { key: "duration_min", labelKey: "doctorTime", type: "duration", list: true, defaultFrom: "service_id" },
+      { key: "duration_min", labelKey: "doctorTime", type: "duration", list: true },
       { key: "notes", labelKey: "notes", type: "text", list: true, maxLength: 300 },
       isActive,
     ],

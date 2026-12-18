@@ -1,38 +1,47 @@
 "use client"
 
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { CalendarDays, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 
 import { useAuth } from '@/hooks/use-auth'
 import { useBranding } from '@/hooks/use-branding'
+import { patientLabel } from '@/lib/appointments/model'
 import { scopeOf } from '@/lib/auth/permissions'
-import { localDay } from '@/lib/booking/slots'
-import { cardDef, isScopedCard } from '@/lib/dashboard/cards'
+import { addDays, localDay } from '@/lib/booking/slots'
+import { bookingsToDo } from '@/lib/dashboard/attention'
+import { formatClock, formatDay, type BoardAppointment } from '@/lib/appointments/board'
+import {
+  countToday,
+  loadNextAppointment,
+  loadOpenBookings,
+  loadWaitingChats,
+} from '@/lib/dashboard/today-queries'
 import { branchChoices, clampBranch, filtersToQuery, parseFilters, type BranchOption, type DashboardFilters } from '@/lib/dashboard/filters'
 import { resolveRange } from '@/lib/dashboard/range'
-import { packLayout, SECTOR_CARDS, visibleCards } from '@/lib/dashboard/sectors'
+import { loadBookingHours } from '@/lib/dashboard/range-queries'
+import { SECTOR_CARDS, visibleCards } from '@/lib/dashboard/sectors'
 import { createClient } from '@/lib/supabase/client'
 import { defaultSector, isSector, parseVocabulary } from '@/lib/vocabulary'
 
+import { AttentionList } from '@/components/dashboard/attention-list'
+import { NUMBER_IDS, Numbers, RangePicker } from '@/components/dashboard/numbers'
+import { Skeleton } from '@/components/dashboard/skeleton'
+import { useLive, useLoad } from '@/hooks/use-live'
 import { Button } from '@/components/ui/button'
-import { DashboardGrid } from '@/components/dashboard/dashboard-grid'
-import { FilterBar } from '@/components/dashboard/filter-bar'
-import { SkeletonCard } from '@/components/dashboard/skeleton'
-import { useBookingHours, useDashboardData } from '@/components/dashboard/dashboard-cards'
+import { NativeSelect } from '@/components/ui/native-select'
 
 /**
- * Dashboard — one per business type (Settings → Business type), for the
- * date range and branch in the filter bar (URL state, Today by default).
+ * Dashboard — today in a line, then cards: the graph, the numbers and
+ * rankings, with what needs action beside them. The day itself is the
+ * calendar on the Appointments page.
  *
- * Which cards show = the business type's list (lib/dashboard/sectors.ts)
- * ∩ modules the viewer can read ∩ cards not switched off for their role
- * in Access Control → Dashboard. Whose numbers they are is the role's
- * data scope, applied by RLS; cards it can't narrow (chats, contacts,
- * deals, broadcasts) say "Whole business" when the viewer's booking
- * scope isn't All, so nobody mistakes them for their own.
+ * Which parts show = the business type's list (lib/dashboard/sectors.ts)
+ * ∩ modules the viewer can read ∩ parts not switched off for their role
+ * in Access Control → Dashboard. Whose bookings they are is the role's
+ * data scope, applied by RLS. The branch and the period live in the URL.
  */
 export default function DashboardPage() {
   // useSearchParams() needs a Suspense boundary for the static build.
@@ -45,21 +54,24 @@ export default function DashboardPage() {
 
 function Dashboard() {
   const t = useTranslations('Dashboard')
-  const { user, profile, profileLoading, can, permissions, dashboardDisabled } = useAuth()
+  const { user, profileLoading, can, permissions, dashboardDisabled } = useAuth()
   const { branding } = useBranding()
   const pathname = usePathname()
   const params = useSearchParams()
-  const hours = useBookingHours()
+  const db = useMemo(() => createClient(), [])
+  const { now, refresh } = useLive()
 
   const sector = useMemo(() => {
     const s = parseVocabulary(branding.vocabulary).sector
     return isSector(s) ? s : defaultSector()
   }, [branding.vocabulary])
 
+  // Business timezone; falls back to the default by itself, never fails.
+  const tz = useLoad('hours', 0, () => loadBookingHours(db)).data?.tz ?? null
+
   // Branches the viewer's booking scope allows, and their own branch.
   const [branches, setBranches] = useState<BranchOption[]>([])
   const [myBranch, setMyBranch] = useState<string | null>(null)
-  const db = useRef(createClient()).current
   useEffect(() => {
     let live = true
     void db
@@ -91,16 +103,14 @@ function Dashboard() {
 
   const filters = useMemo(() => parseFilters(new URLSearchParams(params.toString())), [params])
   const branch = clampBranch(filters, choices.options)
-  const tz = hours?.tz ?? null
-  // Today in the business timezone; part of the memo key so the range
-  // rolls over at the business's midnight (the live refresh re-renders).
-  const todayKey = tz ? localDay(new Date(), tz) : ''
+  // Today in the business timezone; part of the memo key below so the
+  // range rolls over at the business's midnight (useLive re-renders).
+  const today = tz ? localDay(now, tz) : ''
   const range = useMemo(
     () => (tz ? resolveRange(filters.preset, new Date(), tz, { from: filters.from, to: filters.to }) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- todayKey stands in for "now"
-    [tz, filters.preset, filters.from, filters.to, todayKey],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `today` stands in for "now"
+    [tz, filters.preset, filters.from, filters.to, today],
   )
-
   const setFilters = (f: DashboardFilters) => {
     const q = filtersToQuery(f)
     // A no-op replace still hands out a new searchParams object; never loop on it.
@@ -114,86 +124,109 @@ function Dashboard() {
     () => visibleCards(SECTOR_CARDS[sector], (m) => can(m, 'read'), dashboardDisabled, !profileLoading),
     [sector, can, dashboardDisabled, profileLoading],
   )
-  const layout = useMemo(() => packLayout(visible), [visible])
-  const data = useDashboardData(visible, range, branch, hours)
+  const ready = !!tz && !profileLoading
+  const showToday = visible.includes('upcoming-appointments')
+  const todoBookings = visible.includes('needs-attention') && can('appointments', 'read')
+  const todoChats = visible.includes('needs-attention') && can('inbox', 'read')
+  const showTodo = todoBookings || todoChats
+  const numbers = visible.filter((id) => NUMBER_IDS.includes(id))
 
-  const hour = new Date().getHours()
-  const greetingKey = hour < 12 ? 'goodMorning' : hour < 17 ? 'goodAfternoon' : 'goodEvening'
-  const firstName = profile?.full_name?.trim().split(/\s+/)[0] ?? ''
-  const dateLabel = new Intl.DateTimeFormat(undefined, {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    ...(tz ? { timeZone: tz } : {}),
-  }).format(new Date())
+  const at = `${tz}|${branch ?? ''}`
 
-  const dayLabel = range
-    ? range.preset === 'today'
-      ? t('range.today')
-      : t('range.onDay', {
-          day: new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
-            new Date(`${range.fromDay}T00:00:00Z`),
-          ),
-        })
-    : ''
-  const titleParams = { range: range ? t(`range.${range.preset}`) : '', day: dayLabel }
+  const headline = useLoad(ready && showToday ? `headline ${today}|${at}` : null, now, async () => {
+    const [count, next] = await Promise.all([countToday(db, today, tz!, branch), loadNextAppointment(db, now, branch)])
+    return { count, next }
+  })
+  const open = useLoad(ready && todoBookings ? `to do ${at}` : null, now, () => loadOpenBookings(db, now, branch))
+  const chats = useLoad(ready && todoChats ? 'waiting chats' : null, now, () => loadWaitingChats(db))
 
-  const tagFor = (id: string): string | undefined => {
-    if (scope.type === 'all') return undefined
-    const def = cardDef(id)
-    if (!def?.module) return undefined
-    if (!isScopedCard(def)) return t('range.wholeBusiness')
-    return scope.type === 'own' ? t('range.yourBookings') : t('range.yourBranch')
+  /** "Next: Vigil, 5:00 pm with Dr. Arjun." */
+  const nextUp = (a: BoardAppointment) => {
+    const d = localDay(new Date(a.starts_at), tz!)
+    const who = a.doctor ? 'With' : ''
+    const values = { patient: patientLabel(a.contact), time: formatClock(a.starts_at, tz!), name: a.doctor?.name ?? '' }
+    if (d === today) return t(`headline.nextToday${who}`, values)
+    const on = d === addDays(today, 1) ? t('headline.tomorrow') : formatDay(d, { weekday: 'long', day: 'numeric', month: 'long' })
+    return t(`headline.nextOn${who}`, { ...values, day: on })
   }
+  const onlyPart = scope.type === 'own' ? t('headline.onlyYours') : scope.type === 'branch' ? t('headline.onlyYourBranch') : null
 
   return (
-    <div className="flex flex-col gap-[22px]">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <h1 className="font-heading text-[26px] leading-tight font-semibold tracking-[-0.01em] text-foreground">
-          {t(`clinic.${greetingKey}`, { name: firstName })} <span className="font-sans">👋</span>
-        </h1>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="hidden items-center gap-2.5 border-r border-border pr-3.5 sm:flex">
-            <span className="flex size-9 items-center justify-center rounded-[9px] bg-[#E9EEF4] text-navy dark:bg-sunken dark:text-foreground">
-              <CalendarDays className="size-[18px]" strokeWidth={1.75} />
-            </span>
-            <span className="text-[13.5px] font-semibold text-foreground">{dateLabel}</span>
-          </div>
-          {can('appointments', 'write') && (
+    <div className="flex flex-col gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+        <div className="min-w-0">
+          {today ? (
+            <h1 className="text-[28px] leading-9 font-semibold tracking-[-0.02em] text-foreground">
+              {formatDay(today, { weekday: 'long', day: 'numeric', month: 'long' })}
+            </h1>
+          ) : (
+            <Skeleton className="h-9 w-64" />
+          )}
+          {showToday ? (
+            <p className="mt-1 min-h-6 text-[15px] leading-6 text-muted-foreground">
+              {headline.data
+                ? [
+                    t('headline.today', { count: headline.data.count }),
+                    headline.data.next ? nextUp(headline.data.next) : t('headline.noneNext'),
+                    onlyPart,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                : null}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+          {!choices.hidden ? (
+            <NativeSelect
+              aria-label={t('filters.branch')}
+              value={branch ?? ''}
+              onChange={(e) => setFilters({ ...filters, branch: e.target.value || null })}
+              className="h-[42px] min-w-0 flex-1 text-[13.5px] sm:min-w-[170px]"
+            >
+              {choices.showAll ? <option value="">{t('filters.allBranches')}</option> : null}
+              {choices.options.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </NativeSelect>
+          ) : null}
+          {range && numbers.length ? (
+            <RangePicker filters={{ ...filters, branch }} range={range} today={today} onChange={setFilters} />
+          ) : null}
+          {can('appointments', 'write') && !profileLoading ? (
             <Button size="lg" render={<Link href="/appointments?new=1" />}>
               <Plus className="size-4" strokeWidth={2.2} />
-              {t('grid.addBooking')}
+              {t('addBooking')}
             </Button>
-          )}
+          ) : null}
         </div>
-      </div>
+      </header>
 
-      <FilterBar
-        key={`${filters.preset}|${filters.from ?? ''}|${filters.to ?? ''}`}
-        filters={{ ...filters, branch }}
-        range={range}
-        today={todayKey || null}
-        branches={choices}
-        onChange={setFilters}
-      />
-
-      {profileLoading ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 4 }, (_, i) => (
-            <SkeletonCard key={i} className="h-[132px]" />
-          ))}
-        </div>
-      ) : visible.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{t('grid.empty')}</p>
+      {!ready || !range ? (
+        <Skeleton className="h-[420px] w-full rounded-2xl" />
+      ) : !showToday && !showTodo && !numbers.length ? (
+        <p className="rounded-2xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{t('empty')}</p>
       ) : (
-        <DashboardGrid
-          layout={layout}
-          cards={visible}
-          data={data}
-          link={{ fromDay: range?.fromDay ?? '', toDay: range?.toDay ?? '', branch }}
-          titleParams={titleParams}
-          tagFor={tagFor}
+        <Numbers
+          cards={numbers}
+          range={range}
+          branch={branch}
+          now={now}
+          narrowed={!!branch || scope.type !== 'all'}
+          aside={
+            showTodo ? (
+              <AttentionList
+                bookings={!todoBookings ? undefined : open.data ? bookingsToDo(open.data, now) : open.failed ? 'failed' : null}
+                chats={!todoChats ? undefined : (chats.data ?? (chats.failed ? 'failed' : null))}
+                now={now}
+                tz={range.tz}
+                canEdit={can('appointments', 'edit')}
+                onChanged={refresh}
+              />
+            ) : null
+          }
         />
       )}
     </div>

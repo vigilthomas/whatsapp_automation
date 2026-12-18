@@ -17,6 +17,8 @@ export interface AutofillContext {
   appointment: {
     starts_at: string
     service: string | null
+    /** DTC-ALU-26-0001 (075). */
+    token?: string | null
     doctor: string | null
     branch: string | null
   } | null
@@ -65,6 +67,11 @@ const SOURCES: Record<string, Pick> = {
   booking_date: date,
   day: date,
   date_time: (c) => fmt(c, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }),
+  token: (c) => c.appointment?.token,
+  token_num: (c) => c.appointment?.token,
+  token_no: (c) => c.appointment?.token,
+  token_number: (c) => c.appointment?.token,
+  booking_token: (c) => c.appointment?.token,
   service: (c) => c.appointment?.service,
   service_name: (c) => c.appointment?.service,
   treatment: (c) => c.appointment?.service,

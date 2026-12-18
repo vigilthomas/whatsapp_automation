@@ -14,6 +14,7 @@ import {
   type MasterSection,
 } from '@/components/settings/settings-sections';
 import { MasterRecordsPanel } from '@/components/master/master-records-panel';
+import { DoctorServicesPanel } from '@/components/master/doctor-services-panel';
 import { StaffPanel } from '@/components/master/staff-panel';
 import { MASTER_ENTITIES, isMasterEntitySlug } from '@/lib/master/entities';
 
@@ -60,6 +61,9 @@ export default function MasterSectionPage() {
   } else if (params.section === 'staff') {
     // Doctors: the records list plus a Login column.
     panel = <StaffPanel />;
+  } else if (params.section === 'doctor-services') {
+    // One row per doctor, all their services in one tick list.
+    panel = <DoctorServicesPanel />;
   } else if (isMasterEntitySlug(params.section) && !MASTER_ENTITIES[params.section].readOnly) {
     panel = <MasterRecordsPanel slug={params.section} />;
   } else if (isMasterSection(params.section)) {

@@ -30,7 +30,7 @@ import { addDays, candidateDays, localDay, timeLabel, weekdayOf, zonedInstant, t
 import { validateInteractivePayload, type InteractiveMessagePayload } from "@/lib/whatsapp/interactive";
 import { INTERACTIVE_LIMITS } from "@/lib/whatsapp/meta-api";
 import { findOwn, isUpcoming, matchByName, without, type AiDeps, type OwnAppointment, type ToolCall, type ToolResult } from "./booking";
-import { BUTTON_LABELS, cut, optionsList, shortDay, type Lang } from "./buttons";
+import { BUTTON_LABELS, cut, menuButtons, optionsList, shortDay, type Lang } from "./buttons";
 import { FLOW_TEXT, fullDay, staffWord } from "./flow-text";
 
 /** What is chosen so far. */
@@ -443,7 +443,9 @@ export async function answerTap(
   ctx: FlowContext,
   run: (call: ToolCall) => Promise<ToolResult>,
 ): Promise<FlowReply | null> {
-  const option = /^ai:(?:menu|manage):([a-z]+)$/.exec(replyId ?? "")?.[1];
+  const option = /^ai:(?:menu|manage|more):([a-z]+)$/.exec(replyId ?? "")?.[1];
+  // Everything else the menu offers, as a list (each row answered as before).
+  if (option === "more") return reply("done", optionsList(FLOW_TEXT[lang].whatNext, "more", lang));
   if (option === "book") return nextStep(deps, { lang }, ctx);
   if (option === "move") return chooseOwn(deps, lang, ctx);
   if (option === "done") return { step: "done", text: FLOW_TEXT[lang].goodbye, payload: null };
@@ -525,9 +527,9 @@ function reply(step: FlowReply["step"], payload: InteractiveMessagePayload): Flo
   return { step, text: payload.body, payload: validateInteractivePayload(payload).ok ? payload : null };
 }
 
-/** "Anything else?" with the options list, under an optional first line. */
+/** "Anything else?" with its three buttons, under an optional first line. */
 function menu(lang: Lang, line: string): FlowReply {
-  return reply("done", optionsList([line, FLOW_TEXT[lang].anythingElse].filter(Boolean).join("\n\n"), "menu", lang));
+  return reply("done", menuButtons([line, FLOW_TEXT[lang].anythingElse].filter(Boolean).join("\n\n"), lang));
 }
 
 /** One step as a list: a page of `rows` (from row `pick.from`), then `extras`, at most ten in all. */

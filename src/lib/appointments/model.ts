@@ -1,8 +1,8 @@
 // ============================================================
 // Appointments — pure model helpers, no I/O.
 //
-// Shared by the API route (validation), the calendar / list pages
-// (week maths, chip styling) and the dashboard (today's counts).
+// Shared by the API route (validation), the Appointments page and the
+// dashboard.
 // Table shape comes from migration 042_appointments.sql.
 // ============================================================
 
@@ -32,6 +32,8 @@ export interface Appointment {
   notes: string | null;
   created_at: string;
   updated_at: string;
+  /** DTC-ALU-26-0001, given by the database when it's saved (075); absent before that migration. */
+  token?: string | null;
   /** Joined for display; null when the FK is null or the row was removed. */
   contact: { id: string; name: string | null; phone: string } | null;
   doctor: { id: string; name: string } | null;
@@ -153,119 +155,19 @@ export function validateAppointmentInput(
   return { ok: true, values: v };
 }
 
-// ------------------------------------------------------------
-// Calendar maths
-// ------------------------------------------------------------
-
-/** Monday 00:00 local of the week containing `d`. */
-export function startOfWeek(d: Date): Date {
-  const out = new Date(d);
-  out.setHours(0, 0, 0, 0);
-  // getDay(): Sun=0 … Sat=6 → shift so Monday is the first column.
-  const shift = (out.getDay() + 6) % 7;
-  out.setDate(out.getDate() - shift);
-  return out;
-}
-
-export function addDays(d: Date, n: number): Date {
-  const out = new Date(d);
-  out.setDate(out.getDate() + n);
-  return out;
-}
-
-/** The `count` consecutive days starting at `start` (local dates). */
-export function weekDays(start: Date, count: number): Date[] {
-  return Array.from({ length: count }, (_, i) => addDays(start, i));
-}
-
-export function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
-/**
- * Bucket appointments by (day column, hour row) for the week grid.
- * Key is `${dayIndex}:${hour}`; an appointment lands in the hour its
- * `starts_at` falls in (the mockup renders chips per hour row rather
- * than proportional blocks). Appointments outside `days` are dropped.
- */
-export function bucketByDayHour(
-  appointments: Appointment[],
-  days: Date[],
-): Map<string, Appointment[]> {
-  const out = new Map<string, Appointment[]>();
-  for (const a of appointments) {
-    const s = new Date(a.starts_at);
-    const dayIndex = days.findIndex((d) => isSameLocalDay(d, s));
-    if (dayIndex < 0) continue;
-    const key = `${dayIndex}:${s.getHours()}`;
-    const list = out.get(key) ?? [];
-    list.push(a);
-    out.set(key, list);
-  }
-  for (const list of out.values()) {
-    list.sort((x, y) => x.starts_at.localeCompare(y.starts_at));
-  }
-  return out;
-}
-
-/**
- * Which hour rows to render: the configured working window, widened
- * to include any appointment that falls outside it so nothing is
- * silently hidden.
- */
-export function hourRange(
-  appointments: Appointment[],
-  workStart: number,
-  workEnd: number,
-): number[] {
-  let lo = workStart;
-  let hi = workEnd;
-  for (const a of appointments) {
-    const h = new Date(a.starts_at).getHours();
-    if (h < lo) lo = h;
-    if (h >= hi) hi = h + 1;
-  }
-  return Array.from({ length: hi - lo }, (_, i) => lo + i);
-}
-
-/**
- * Visual tone for a chip. Mirrors the mockup: blue = upcoming,
- * green = done or booked by the AI, amber = needs attention, grey =
- * cancelled.
- */
-export type ChipTone = "blue" | "green" | "amber" | "grey";
-
-export function chipTone(a: Pick<Appointment, "status" | "source">): ChipTone {
-  switch (a.status) {
-    case "completed":
-      return "green";
-    case "no_show":
-      return "amber";
-    case "cancelled":
-      return "grey";
-    case "confirmed":
-      return "blue";
-    case "scheduled":
-      return a.source === "whatsapp" ? "green" : "blue";
-  }
-}
-
-/** Short subtitle for a chip / list row. */
-export function chipSubtitle(
-  a: Pick<Appointment, "status" | "source" | "contact">,
-  labels: Record<AppointmentStatus | "viaWhatsApp", string>,
-): string {
-  if (a.status === "scheduled" && a.source === "whatsapp") return labels.viaWhatsApp;
-  if (a.status === "scheduled") return a.contact?.name ?? a.contact?.phone ?? "";
-  return labels[a.status];
-}
-
 /** Display name for a patient: name, else phone. */
 export function patientLabel(c: Appointment["contact"]): string {
   if (!c) return "—";
   return c.name?.trim() || c.phone;
 }
+
+/** What staff can do to an appointment from the list, the calendar or its own panel. */
+export type AppointmentAction = "edit" | "reschedule" | "changeDoctor" | "confirm" | "complete" | "noShow" | "cancel";
+
+/** The actions that are just a new status. */
+export const ACTION_STATUS: Partial<Record<AppointmentAction, AppointmentStatus>> = {
+  confirm: "confirmed",
+  complete: "completed",
+  noShow: "no_show",
+  cancel: "cancelled",
+};

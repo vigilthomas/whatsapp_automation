@@ -71,6 +71,8 @@ export interface OwnAppointment {
   starts_at: string;
   ends_at: string;
   status: string;
+  /** DTC-ALU-26-0001 (075); absent before that migration. */
+  token?: string | null;
 }
 
 /**
@@ -483,6 +485,7 @@ function describeOwn(a: OwnAppointment, deps: BookingDeps) {
     ...dateOf(day, deps),
     time: timeLabel(start, deps.config.timezone),
     status: a.status,
+    ...(a.token ? { token: a.token } : {}),
   };
 }
 

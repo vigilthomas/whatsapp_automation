@@ -1,49 +1,55 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, Download, Plus, Search, X } from "lucide-react";
+import { Download, Plus } from "lucide-react";
 
-import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
+import { useLive, useLoad } from "@/hooks/use-live";
+import { daysBetween, staffInView } from "@/lib/appointments/board";
+import { loadBoardLeaves, loadBoardStaff, loadClinicSettings } from "@/lib/appointments/board-queries";
 import {
-  addDays,
-  startOfWeek,
-  type Appointment,
-  type AppointmentStatus,
-} from "@/lib/appointments/model";
+  appointmentQuery,
+  countStatuses,
+  matchesFilters,
+  onDay,
+  parseAppointmentFilters,
+  type AppointmentFilters,
+} from "@/lib/appointments/filters";
+import { ACTION_STATUS, patientLabel, type Appointment, type AppointmentAction } from "@/lib/appointments/model";
+import { resolveScope } from "@/lib/auth/data-scope";
+import { scopeOf } from "@/lib/auth/permissions";
+import { addDays, localDay, zonedInstant } from "@/lib/booking/slots";
+import { loadBookingHours } from "@/lib/dashboard/range-queries";
 import type { MasterRecord } from "@/lib/master/entities";
 import { downloadCsv, recordsToCsv } from "@/lib/master/csv";
-import { patientLabel } from "@/lib/appointments/model";
-import { Button } from "@/components/ui/button";
-import { useConfirm } from "@/components/ui/confirm-dialog";
-import {
-  AppointmentCalendar,
-  CALENDAR_DAYS,
-  type CalendarAction,
-} from "@/components/appointments/appointment-calendar";
-import { AppointmentList, useAppointmentTable } from "@/components/appointments/appointment-list";
-import { exportColumns } from "@/components/ui/data-table";
-import { NativeSelect } from "@/components/ui/native-select";
-import { PageHeading } from "@/components/layout/page-heading";
-import { parseAppointmentsLink } from "@/lib/appointments/deep-link";
-import { AppointmentActions } from "@/components/appointments/appointment-actions";
+import { createClient } from "@/lib/supabase/client";
 import {
   AppointmentDialog,
   draftFromAppointment,
   emptyDraft,
   type AppointmentDraft,
 } from "@/components/appointments/appointment-dialog";
+import { AppointmentToolbar } from "@/components/appointments/appointment-filters";
+import { AppointmentList, useAppointmentTable } from "@/components/appointments/appointment-list";
+import { AppointmentView } from "@/components/appointments/appointment-view";
+import { DayBoard } from "@/components/appointments/day-board";
+import { PageHeading } from "@/components/layout/page-heading";
+import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm-dialog";
+import { exportColumns } from "@/components/ui/data-table";
 
-type View = "day" | "week";
+/** The API answers with at most this many rows. */
+const ROW_LIMIT = 1000;
 
 /**
- * Appointments — Day (table) / Week (calendar) views of one fetched
- * week, filterable by branch, doctor and a patient/phone search. Both
- * views share one selection and one action bar, mirroring the
- * reference Appointments page.
+ * Appointments — a calendar of one day (a lane per person) or a list of
+ * any period, over the same filters. What's shown lives in the URL
+ * (lib/appointments/filters.ts). Opening an appointment shows it in a
+ * panel; every change goes through the same actions from there, the list
+ * and the calendar. Days and times are the business's timezone.
  */
 export default function AppointmentsPage() {
   // useSearchParams() needs a Suspense boundary for the static build.
@@ -56,341 +62,261 @@ export default function AppointmentsPage() {
 
 function AppointmentsPageInner() {
   const t = useTranslations("Appointments");
-  const searchParams = useSearchParams();
+  const pathname = usePathname();
+  const params = useSearchParams();
   const confirm = useConfirm();
+  const db = useMemo(() => createClient(), []);
+  const { now, refresh } = useLive();
   // Mirrors the API's requirePermission('appointments', …) checks.
-  const { can } = useAuth();
+  const { user, can, permissions, profileLoading } = useAuth();
   const canCreate = can("appointments", "write");
   const canEdit = can("appointments", "edit");
   const canExport = can("appointments", "export");
 
-  // Dashboard cards link here with ?from=&to=&branch=&status= (read once).
-  const [link] = useState(() => parseAppointmentsLink(new URLSearchParams(searchParams.toString())));
-  const [view, setView] = useState<View>(link.view ?? "day");
-  const [weekStart, setWeekStart] = useState(() => startOfWeek(link.day ?? new Date()));
-  // Day view cursor — always inside the fetched week.
-  const [day, setDay] = useState(() => {
-    const d = new Date(link.day ?? new Date());
-    d.setHours(0, 0, 0, 0);
-    return d;
-  });
-  const [search, setSearch] = useState("");
-  const [branchId, setBranchId] = useState(link.branch ?? "");
-  const [statusFilter, setStatusFilter] = useState<AppointmentStatus | null>(link.status);
-  const [doctorId, setDoctorId] = useState("");
+  const tz = useLoad("hours", 0, () => loadBookingHours(db)).data?.tz ?? null;
+  const today = tz ? localDay(now, tz) : "";
 
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [loading, setLoading] = useState(true);
+  // ------------------------------------------------ what's shown (URL)
+  const filters = useMemo(() => (today ? parseAppointmentFilters(new URLSearchParams(params.toString()), today) : null), [params, today]);
+  const openId = params.get("id");
+  const go = useCallback(
+    (f: AppointmentFilters, id: string | null) => {
+      const q = appointmentQuery(f, today, id);
+      // Shallow: Next syncs useSearchParams with history.replaceState.
+      window.history.replaceState(null, "", q ? `${pathname}?${q}` : pathname);
+    },
+    [pathname, today],
+  );
+
+  // ------------------------------------------------ lists for the filters and the form
   const [doctors, setDoctors] = useState<MasterRecord[]>([]);
   const [branches, setBranches] = useState<MasterRecord[]>([]);
+  useEffect(() => {
+    const list = (entity: string) =>
+      fetch(`/api/master/${entity}`, { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d) => (Array.isArray(d.records) ? (d.records as MasterRecord[]) : []))
+        .catch(() => []);
+    void list("doctors").then(setDoctors);
+    void list("branches").then(setBranches);
+  }, []);
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // ------------------------------------------------ bookings
+  const narrowed = !!filters && !!(filters.q || filters.service || filters.source || filters.status);
+  const calendar = filters?.view === "calendar";
+  // The calendar's strip shows the seven days the chosen one falls in, counted from today.
+  const weekFrom = filters && today ? addDays(today, Math.floor(daysBetween(today, filters.from) / 7) * 7) : "";
+  const from = calendar ? weekFrom : (filters?.from ?? "");
+  const to = calendar ? addDays(weekFrom, 6) : (filters?.to ?? "");
+  const bookings = useLoad(tz && from ? `appointments ${from}|${to}|${tz}` : null, now, async () => {
+    const p = new URLSearchParams({
+      from: zonedInstant(from, 0, tz!).toISOString(),
+      to: zonedInstant(addDays(to, 1), 0, tz!).toISOString(),
+    });
+    const res = await fetch(`/api/appointments?${p}`, { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error ?? `${res.status}`);
+    return (data.appointments ?? []) as Appointment[];
+  });
+  const people = useLoad(calendar && !profileLoading ? `people ${weekFrom}` : null, now, async () => {
+    const [staff, clinic, me] = await Promise.all([
+      loadBoardStaff(db),
+      loadClinicSettings(db),
+      db.from("profiles").select("branch_id").eq("user_id", user?.id ?? "").maybeSingle(),
+    ]);
+    const scope = resolveScope(scopeOf(permissions, "appointments"), {
+      userId: user?.id ?? "",
+      branchId: (me.data as { branch_id?: string | null } | null)?.branch_id ?? null,
+    });
+    return { staff: staffInView(staff, scope, null), clinic, leaves: await loadBoardLeaves(db, weekFrom, addDays(weekFrom, 6), staff) };
+  });
+
+  const matching = useMemo(() => (bookings.data && filters ? bookings.data.filter((a) => matchesFilters(a, filters)) : null), [bookings.data, filters]);
+  const shown = useMemo(
+    () => matching && (filters?.status ? matching.filter((a) => a.status === filters.status) : matching),
+    [matching, filters],
+  );
+  const counts = useMemo(() => {
+    if (!matching || !filters || !tz) return null;
+    return countStatuses(calendar ? matching.filter((a) => localDay(new Date(a.starts_at), tz) === filters.from) : matching);
+  }, [matching, filters, calendar, tz]);
+  const services = useMemo(() => [...new Set((bookings.data ?? []).map((a) => a.service))].sort((a, b) => a.localeCompare(b)), [bookings.data]);
+  const lanes = useMemo(
+    () =>
+      people.data &&
+      filters && {
+        ...people.data,
+        staff: people.data.staff.filter((s) => (!filters.branch || s.branch_id === filters.branch) && (!filters.staff || s.id === filters.staff)),
+      },
+    [people.data, filters],
+  );
+  const staffOptions = useMemo(
+    () => doctors.filter((d) => !filters?.branch || d.branch_id === filters.branch).map((d) => ({ id: d.id, name: String(d.name) })),
+    [doctors, filters],
+  );
+
+  // ------------------------------------------------ changing one
   const [draft, setDraft] = useState<AppointmentDraft | null>(null);
+  const [mode, setMode] = useState<"edit" | "reschedule" | "changeDoctor">("edit");
+  const [asking, setAsking] = useState(false);
 
-  // `/appointments?new=1` (dashboard CTA) opens the booking dialog.
-  const wantsNew = searchParams.get("new") === "1";
+  // `/appointments?new=1` (the dashboard's "Add") opens the form.
+  const wantsNew = params.get("new") === "1";
   useEffect(() => {
     if (wantsNew) setDraft(emptyDraft());
   }, [wantsNew]);
-  const [dialogMode, setDialogMode] = useState<"edit" | "reschedule" | "changeDoctor">("edit");
 
-  // Master lists — once.
-  useEffect(() => {
-    (async () => {
-      const [d, c] = await Promise.all([
-        fetch("/api/master/doctors", { cache: "no-store" }).then((r) => r.json()).catch(() => ({})),
-        fetch("/api/master/branches", { cache: "no-store" }).then((r) => r.json()).catch(() => ({})),
-      ]);
-      setDoctors(Array.isArray(d.records) ? d.records : []);
-      const list: MasterRecord[] = Array.isArray(c.records) ? c.records : [];
-      setBranches(list);
-      // A linked branch this member can't see: show all instead of nothing.
-      setBranchId((b) => (b && !list.some((x) => x.id === b) ? "" : b));
-    })();
-  }, []);
+  const closeForm = () => {
+    setDraft(null);
+    // Drops `new=1`, so a reload doesn't open the form again.
+    if (wantsNew && filters) go(filters, openId);
+  };
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        from: weekStart.toISOString(),
-        to: addDays(weekStart, CALENDAR_DAYS).toISOString(),
-      });
-      if (branchId) params.set("branch_id", branchId);
-      if (doctorId) params.set("doctor_id", doctorId);
-      const res = await fetch(`/api/appointments?${params}`, { cache: "no-store" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast.error(data.error ?? t("loadFailed"));
-        setAppointments([]);
-        return;
-      }
-      setAppointments(Array.isArray(data.appointments) ? data.appointments : []);
-    } catch {
-      toast.error(t("loadFailed"));
-    } finally {
-      setLoading(false);
-    }
-  }, [weekStart, branchId, doctorId, t]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Doctors narrowed to the chosen branch so the two filters agree.
-  const doctorOptions = useMemo(
-    () => (branchId ? doctors.filter((d) => d.branch_id === branchId) : doctors),
-    [doctors, branchId],
-  );
-
-  const subject = useMemo(() => {
-    if (doctorId) return String(doctors.find((d) => d.id === doctorId)?.name ?? "");
-    if (branchId) return String(branches.find((c) => c.id === branchId)?.name ?? "");
-    return t("allDoctors");
-  }, [doctorId, branchId, doctors, branches, t]);
-
-  const patch = useCallback(
-    async (a: Appointment, body: { status: AppointmentStatus }) => {
-      const ok = await confirm({
-        title: t(`confirmStatus.${body.status}`, { patient: patientLabel(a.contact) }),
-        description: t("confirmStatusDesc"),
-        tone: body.status === "cancelled" ? "danger" : "default",
-      });
-      if (!ok) return;
-      const res = await fetch(`/api/appointments/${a.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast.error(data.error ?? t("updateFailed"));
-        return;
-      }
-      toast.success(t("statusUpdated"));
-      await load();
-    },
-    [load, t, confirm],
-  );
-
-  const openDialog = (d: AppointmentDraft, mode: typeof dialogMode = "edit") => {
-    setDialogMode(mode);
+  const add = (d: AppointmentDraft = emptyDraft()) => {
+    setMode("edit");
     setDraft(d);
   };
 
-  const onAction = (action: CalendarAction, a: Appointment) => {
-    switch (action) {
-      case "edit":
-        return openDialog(draftFromAppointment(a), "edit");
-      case "reschedule":
-        return openDialog(draftFromAppointment(a), "reschedule");
-      case "changeDoctor":
-        return openDialog(draftFromAppointment(a), "changeDoctor");
-      case "cancel":
-        // Cancelling keeps the row (status change) — a write, not a delete.
-        return void patch(a, { status: "cancelled" });
-      case "confirm":
-        return void patch(a, { status: "confirmed" });
-      case "complete":
-        return void patch(a, { status: "completed" });
-      case "noShow":
-        return void patch(a, { status: "no_show" });
+  const onAction = async (action: AppointmentAction, a: Appointment) => {
+    const status = ACTION_STATUS[action];
+    if (!status) {
+      setMode(action as typeof mode);
+      setDraft(draftFromAppointment(a));
+      return;
+    }
+    setAsking(true);
+    const ok = await confirm({
+      title: t(`confirmStatus.${status}`, { patient: patientLabel(a.contact) }),
+      description: t("confirmStatusDesc"),
+      tone: status === "cancelled" ? "danger" : "default",
+    });
+    setAsking(false);
+    if (!ok) return;
+    try {
+      const res = await fetch(`/api/appointments/${a.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error);
+      toast.success(t("statusUpdated"));
+      refresh();
+    } catch (e) {
+      toast.error((e as Error).message || t("updateFailed"));
     }
   };
 
   // One layout for the list and the export: "Export" writes the columns
   // shown in the list, in the same order.
-  const table = useAppointmentTable(true);
-  const exportCsv = () => {
-    downloadCsv(
-      `appointments-${weekStart.toISOString().slice(0, 10)}.csv`,
-      recordsToCsv(appointments, exportColumns(table)),
-    );
-  };
-
-  const q = search.trim().toLowerCase();
-  const matches = (a: Appointment) =>
-    (!statusFilter || a.status === statusFilter) &&
-    (!q ||
-    patientLabel(a.contact).toLowerCase().includes(q) ||
-    (a.contact?.phone ?? "").replace(/\D/g, "").includes(q.replace(/\D/g, "") || "\u0000"));
-  const dayRows = useMemo(() => {
-    const start = day.getTime();
-    const end = start + 86_400_000;
-    return appointments
-      .filter((a) => {
-        const s = new Date(a.starts_at).getTime();
-        return s >= start && s < end && matches(a);
-      })
-      .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appointments, day, q, statusFilter]);
-  const selected = appointments.find((a) => a.id === selectedId) ?? null;
-
-  const step = (dir: -1 | 1) => {
-    if (view === "day") {
-      const next = addDays(day, dir);
-      setDay(next);
-      const ws = startOfWeek(next);
-      if (ws.getTime() !== weekStart.getTime()) setWeekStart(ws);
-    } else {
-      setWeekStart((w) => addDays(w, dir * 7));
-    }
-  };
-  const goToday = () => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    setDay(d);
-    setWeekStart(startOfWeek(d));
-  };
-  const selectCls =
-    "h-8 rounded-full border border-input bg-card px-3 text-[12.5px] font-semibold text-foreground outline-none focus:border-ring focus:ring-[3px] focus:ring-ring/20";
+  const table = useAppointmentTable(tz ?? "UTC");
+  const exportCsv = () => downloadCsv(`appointments-${from}-${to}.csv`, recordsToCsv(shown ?? [], exportColumns(table)));
 
   return (
-    <div className="flex flex-col gap-[22px]">
+    <div className="flex flex-col gap-5">
       <PageHeading
         actions={
           <>
-          {canExport && appointments.length > 0 && (
-            <Button variant="outline" onClick={exportCsv}>
-              <Download className="size-4" strokeWidth={1.75} />
-              {t("actions.export")}
-            </Button>
-          )}
-          {canCreate && (
-            <Button variant="outline" onClick={() => openDialog(emptyDraft())}>
-              <Plus className="size-4" strokeWidth={2.2} />
-              {t("actions.add")}
-            </Button>
-          )}
+            {canExport && !calendar && shown?.length ? (
+              <Button variant="outline" onClick={exportCsv}>
+                <Download className="size-4" strokeWidth={1.75} />
+                {t("actions.export")}
+              </Button>
+            ) : null}
+            {canCreate ? (
+              <Button onClick={() => add()}>
+                <Plus className="size-4" strokeWidth={2.2} />
+                {t("actions.add")}
+              </Button>
+            ) : null}
           </>
         }
       />
 
-      {/* Toolbar — reference `.toolbar`: segmented view, date nav, filters, search. */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="inline-flex gap-0.5 rounded-[9px] bg-sunken p-[3px]" role="tablist">
-          {(["day", "week"] as View[]).map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="tab"
-              aria-selected={view === v}
-              onClick={() => setView(v)}
-              className={cn(
-                "h-7 rounded-[7px] px-3 text-[12.5px] font-semibold transition-colors",
-                view === v ? "bg-card text-foreground shadow-card" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t(`view.${v}`)}
-            </button>
-          ))}
-        </div>
-        <div className="ml-1 flex items-center gap-1">
-          <Button variant="outline" size="icon-sm" aria-label={t("prev")} onClick={() => step(-1)}>
-            <ChevronLeft className="size-4" />
-          </Button>
-          <Button variant="outline" size="sm" onClick={goToday}>
-            {t("today")}
-          </Button>
-          <Button variant="outline" size="icon-sm" aria-label={t("next")} onClick={() => step(1)}>
-            <ChevronRight className="size-4" />
-          </Button>
-        </div>
-        <NativeSelect
-          value={branchId}
-          onChange={(e) => {
-            setBranchId(e.target.value);
-            setDoctorId("");
-          }}
-          className={selectCls}
-          aria-label={t("filterBranch")}
-        >
-          <option value="">{t("allBranches")}</option>
-          {branches.map((c) => (
-            <option key={c.id} value={c.id}>
-              {String(c.name)}
-            </option>
-          ))}
-        </NativeSelect>
-        <NativeSelect
-          value={doctorId}
-          onChange={(e) => setDoctorId(e.target.value)}
-          className={selectCls}
-          aria-label={t("filterDoctor")}
-        >
-          <option value="">{t("allDoctors")}</option>
-          {doctorOptions.map((d) => (
-            <option key={d.id} value={d.id}>
-              {String(d.name)}
-            </option>
-          ))}
-        </NativeSelect>
-        {statusFilter ? (
-          <button
-            type="button"
-            onClick={() => setStatusFilter(null)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground hover:bg-muted"
-            aria-label={t("clearStatusFilter")}
-          >
-            {t("statusFilter", { status: t(`status.${statusFilter}`) })}
-            <X className="size-3.5 text-muted-foreground" strokeWidth={2} />
-          </button>
-        ) : null}
-        <label className="ml-auto flex h-9 w-full items-center gap-2 rounded-[10px] border border-input bg-card px-3 text-[13.5px] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20 sm:w-[260px]">
-          <Search className="size-4 shrink-0 text-muted-foreground/70" strokeWidth={1.75} />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("searchPlaceholder")}
-            className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground/70"
+      {filters && tz ? (
+        <>
+          <AppointmentToolbar
+            filters={filters}
+            today={today}
+            branches={branches.map((b) => ({ id: b.id, name: String(b.name) }))}
+            staff={staffOptions}
+            services={services}
+            counts={counts}
+            onChange={(f) => go(f, null)}
           />
-        </label>
-      </div>
 
-      <AppointmentActions
-        selected={selected}
-        canCreate={canCreate}
-        canEdit={canEdit}
-        onAdd={() => openDialog(emptyDraft())}
-        onAction={onAction}
-      />
+          {bookings.failed ? (
+            <p role="status" className="rounded-xl bg-warn-bg px-4 py-2.5 text-[13px] text-warn-fg">
+              {bookings.data ? t("stale") : t("loadFailed")}
+            </p>
+          ) : null}
+          {!calendar && bookings.data && bookings.data.length >= ROW_LIMIT ? (
+            <p role="status" className="rounded-xl bg-info-bg px-4 py-2.5 text-[13px] text-info-fg">
+              {t("tooMany", { count: ROW_LIMIT })}
+            </p>
+          ) : null}
 
-      {view === "week" ? (
-        <AppointmentCalendar
-          weekStart={weekStart}
-          appointments={appointments.filter(matches)}
-          loading={loading}
-          subject={subject}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          onAdd={() => openDialog(emptyDraft())}
-          onAction={onAction}
-          canEdit={canEdit}
-          onSlotClick={canCreate ? (start) => openDialog(emptyDraft(start)) : undefined}
-        />
-      ) : (
-        <AppointmentList
-          table={table}
-          appointments={dayRows}
-          loading={loading}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          onAction={onAction}
-          canEdit={canEdit}
-          emptyLabel={t("emptyDay")}
-        />
-      )}
+          {calendar ? (
+            <DayBoard
+              appointments={shown}
+              people={lanes}
+              failed={(bookings.failed && !bookings.data) || (people.failed && !people.data)}
+              weekFrom={weekFrom}
+              day={filters.from}
+              today={today}
+              now={now}
+              tz={tz}
+              partial={narrowed}
+              onPickDay={(d) => go(onDay(filters, d), null)}
+              onMoveWeek={(by) => go(onDay(filters, addDays(weekFrom, by * 7)), null)}
+              onOpen={(id) => go(filters, id)}
+              onAdd={
+                // Hidden bookings would make a taken time look empty.
+                canCreate && !narrowed
+                  ? (start, staffId) => {
+                      const person = doctors.find((d) => d.id === staffId);
+                      add({ ...emptyDraft(start), doctor_id: staffId, branch_id: (person?.branch_id as string | null | undefined) ?? null });
+                    }
+                  : undefined
+              }
+            />
+          ) : (
+            <AppointmentList
+              table={table}
+              appointments={shown ?? []}
+              loading={!bookings.data && !bookings.failed}
+              now={now}
+              tz={tz}
+              today={today}
+              canEdit={canEdit}
+              emptyLabel={bookings.data?.length ? t("noneMatch") : t("emptyPeriod")}
+              onOpen={(id) => go(filters, id)}
+              onAction={(action, a) => void onAction(action, a)}
+            />
+          )}
+
+          <AppointmentView
+            id={openId}
+            open={!draft && !asking}
+            now={now}
+            tz={tz}
+            canEdit={canEdit}
+            onClose={() => go(filters, null)}
+            onOpen={(id) => go(filters, id)}
+            onAction={(action, a) => void onAction(action, a)}
+          />
+        </>
+      ) : null}
 
       <AppointmentDialog
         draft={draft}
-        mode={dialogMode}
+        mode={mode}
         doctors={doctors}
         branches={branches}
-        onClose={() => setDraft(null)}
+        onClose={closeForm}
         onSaved={() => {
-          setDraft(null);
-          void load();
+          closeForm();
+          refresh();
         }}
       />
     </div>

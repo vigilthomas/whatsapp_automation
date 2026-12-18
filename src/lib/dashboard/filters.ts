@@ -11,6 +11,9 @@ import { isDay, RANGE_PRESETS, type RangePreset } from './range'
  * viewer can't pick so the UI doesn't show a filter it can't explain.
  */
 
+/** A morning opens on the last month, not on a day with nothing in it yet. */
+export const DEFAULT_PRESET: RangePreset = 'last30'
+
 export interface DashboardFilters {
   preset: RangePreset
   from?: string
@@ -25,7 +28,7 @@ export interface BranchOption {
 
 export function parseFilters(params: URLSearchParams): DashboardFilters {
   const raw = params.get('range')
-  const preset = (RANGE_PRESETS as readonly string[]).includes(raw ?? '') ? (raw as RangePreset) : 'today'
+  const preset = (RANGE_PRESETS as readonly string[]).includes(raw ?? '') ? (raw as RangePreset) : DEFAULT_PRESET
   const out: DashboardFilters = { preset, branch: params.get('branch') || null }
   if (preset === 'custom') {
     const from = params.get('from')
@@ -40,7 +43,7 @@ export function parseFilters(params: URLSearchParams): DashboardFilters {
 
 export function filtersToQuery(f: DashboardFilters): string {
   const p = new URLSearchParams()
-  if (f.preset !== 'today') p.set('range', f.preset)
+  if (f.preset !== DEFAULT_PRESET) p.set('range', f.preset)
   if (f.preset === 'custom') {
     if (f.from) p.set('from', f.from)
     if (f.to) p.set('to', f.to)

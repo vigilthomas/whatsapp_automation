@@ -28,7 +28,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useConfirm } from "@/components/ui/confirm-dialog";
-import { avatarColor, initialsOf } from "@/components/dashboard/clinic-widgets";
+import { avatarColor, initialsOf } from "@/lib/avatar";
 import { DEFAULT_CLINIC_SETTINGS, closureOn, hoursOn, parseClinicSettings, type ClinicSettings } from "@/lib/clinic/settings";
 import { dynamicStarts, hhmm, shortestVisit } from "@/lib/booking/schedule";
 import { sanitizeSearch } from "@/lib/search/sanitize";
@@ -48,6 +48,8 @@ export interface AppointmentDraft {
   durationMin: number;
   status: AppointmentStatus;
   notes: string;
+  /** The time was picked (a click on the calendar), so keep it. */
+  timeChosen?: boolean;
 }
 
 export function draftFromAppointment(a: Appointment): AppointmentDraft {
@@ -79,6 +81,7 @@ export function emptyDraft(start?: Date): AppointmentDraft {
     durationMin: 30,
     status: "scheduled",
     notes: "",
+    timeChosen: !!start,
   };
 }
 
@@ -163,8 +166,9 @@ export function AppointmentDialog({ draft, onClose, onSaved, doctors: allDoctors
     setQuery("");
     setResults([]);
     setShowAllDates(false);
-    // Editing keeps the saved time; only a new booking snaps to a slot.
-    setTimeTouched(!!draft?.id);
+    // Editing keeps the saved time, and a time picked on the calendar stays;
+    // any other new booking snaps to a slot.
+    setTimeTouched(!!draft?.id || !!draft?.timeChosen);
   }, [draft]);
 
   // Services master — once per open.

@@ -72,13 +72,13 @@ describe('PATCH /api/master/[entity]/[id]', () => {
     const res = await PATCH(
       new Request('http://x', {
         method: 'PATCH',
-        body: JSON.stringify({ dashboard_cards: { disabled: ['pipeline', 'pipeline', 'bogus'] } }),
+        body: JSON.stringify({ dashboard_cards: { disabled: ['top-services', 'top-services', 'bogus'] } }),
       }),
       params('designations'),
     );
     expect(res.status).toBe(200);
     expect(mocks.requirePermission).toHaveBeenCalledWith('designations', 'edit');
-    expect(mocks.calls[0]).toContainEqual(['update', { dashboard_cards: { disabled: ['pipeline'] } }]);
+    expect(mocks.calls[0]).toContainEqual(['update', { dashboard_cards: { disabled: ['top-services'] } }]);
   });
 
   it('is refused without Edit', async () => {

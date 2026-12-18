@@ -45,6 +45,9 @@ describe('suggestTemplateValues', () => {
   })
   it('leaves unknown names and booking fields with no booking empty', () => {
     expect(suggestTemplateValues(['token_num', 'time'], true, { ...ctx, appointment: null })).toEqual(['', ''])
+    // The booking's token (075), under any of its usual names.
+    const withToken = { ...ctx, appointment: { ...ctx.appointment!, token: 'DTC-ALU-26-0001' } }
+    expect(suggestTemplateValues(['token', 'Token No', 'token_num'], true, withToken)).toEqual(['DTC-ALU-26-0001', 'DTC-ALU-26-0001', 'DTC-ALU-26-0001'])
   })
   it('leaves numbered placeholders empty: {{1}} could mean anything', () => {
     expect(suggestTemplateValues(['1', '2'], false, ctx)).toEqual(['', ''])

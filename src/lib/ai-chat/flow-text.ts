@@ -69,6 +69,7 @@ const en = {
   gone: "That appointment can't be changed any more.",
   noneBooked: "You don't have any upcoming appointments.",
   anythingElse: "Anything else I can help with?",
+  whatNext: "What would you like to do?",
   goodbye: "Thank you! Message us any time. Have a great day! 😊",
 
   past: (d: string) => `${d} has already passed.`,
@@ -132,6 +133,7 @@ export const FLOW_TEXT: Record<Lang, typeof en> = {
     gone: "ആ അപ്പോയിന്റ്മെന്റ് ഇനി മാറ്റാൻ കഴിയില്ല.",
     noneBooked: "നിങ്ങൾക്ക് വരാനിരിക്കുന്ന അപ്പോയിന്റ്മെന്റുകൾ ഒന്നുമില്ല.",
     anythingElse: "മറ്റെന്തെങ്കിലും സഹായം വേണോ?",
+    whatNext: "എന്താണ് ചെയ്യേണ്ടത്?",
     goodbye: "നന്ദി! എപ്പോൾ വേണമെങ്കിലും മെസേജ് അയയ്ക്കാം. നല്ലൊരു ദിവസം ആശംസിക്കുന്നു! 😊",
 
     past: (d) => `${d} കഴിഞ്ഞുപോയി.`,
@@ -192,6 +194,7 @@ export const FLOW_TEXT: Record<Lang, typeof en> = {
     gone: "वह अपॉइंटमेंट अब बदली नहीं जा सकती।",
     noneBooked: "आपकी कोई आने वाली अपॉइंटमेंट नहीं है।",
     anythingElse: "और कुछ मदद चाहिए?",
+    whatNext: "आप क्या करना चाहेंगे?",
     goodbye: "धन्यवाद! कभी भी मैसेज करें। आपका दिन शुभ हो! 😊",
 
     past: (d) => `${d} बीत चुका है।`,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { BUTTON_LABELS, buttonsAsText, confirmedStart, expandTap, isAppointmentSummary, isSummary, replyButtons } from "./buttons";
+import type { InteractiveMessagePayload } from "@/lib/whatsapp/interactive";
+import { BUTTON_LABELS, buttonsAsText, confirmedStart, expandTap, isAppointmentSummary, isSummary, optionsList, replyButtons } from "./buttons";
 import type { ConverseStep } from "./conversation";
 import type { ToolCall } from "./booking";
 
@@ -11,7 +12,9 @@ const SUMMARY = "Please check:\n\n*Service:* Consultation\n*Doctor:* Dr. A (Aluv
 
 describe("replyButtons", () => {
   it("has labels WhatsApp accepts in every language", () => {
-    for (const { chooseTime, chooseOption, options, ...sets } of Object.values(BUTTON_LABELS)) {
+    for (const { chooseTime, chooseOption, moreOptions, options, ...sets } of Object.values(BUTTON_LABELS)) {
+      // The menu's buttons: book, more options, done.
+      for (const l of [options.book, moreOptions, options.done]) expect(l.length, l).toBeLessThanOrEqual(20);
       for (const l of [chooseTime, chooseOption]) expect(l.length, l).toBeLessThanOrEqual(20);
       for (const l of Object.values(options)) expect(l.length, l).toBeLessThanOrEqual(24);
       expect(new Set(Object.values(options)).size).toBe(9);
@@ -42,20 +45,23 @@ describe("replyButtons", () => {
   });
 
   it("offers the menu after a booking whatever the model said, and the list when it forgot to say", () => {
-    expect(replyButtons("Anything else?", undefined, [step("book", {})])).toMatchObject({ kind: "list", button_label: "Choose an option" });
+    expect(replyButtons("Anything else?", undefined, [step("book", {})])).toMatchObject({
+      kind: "buttons",
+      buttons: [{ id: "ai:menu:book" }, { id: "ai:menu:more" }, { id: "ai:menu:done", title: "No, nothing else" }],
+    });
     expect(replyButtons("10:00 am is free. Which time?", undefined, [step("find_times", { days: [day("2026-12-15", "Dr. A")] })])).toMatchObject({ kind: "list" });
   });
 
   it("offers every option in a list, in the reply's language", () => {
-    const titles = (reply: string, set: "menu" | "manage") => {
-      const p = replyButtons(reply, set, []);
-      return p?.kind === "list" ? p.sections.flatMap((s) => s.rows.map((r) => r.title)) : null;
-    };
+    const titles = (p: InteractiveMessagePayload | null) =>
+      p?.kind === "list" ? p.sections.flatMap((s) => s.rows.map((r) => r.title)) : p?.kind === "buttons" ? p.buttons.map((b) => b.title) : null;
     const more = ["Our services", "Our doctors", "Opening hours", "No, nothing else"];
-    expect(titles("Anything else?", "menu")).toEqual(["Book new appointment", "My appointments", "Reschedule", "Cancel appointment", ...more]);
-    expect(titles("Keep, change or cancel it?", "manage")).toEqual(["Keep it", "Reschedule", "Cancel appointment", "Book new appointment", ...more]);
-    expect(titles("മറ്റെന്തെങ്കിലും സഹായം വേണോ?", "menu")).toHaveLength(8);
-    expect(titles("और कुछ?", "manage")).toHaveLength(8);
+    // "No, nothing else" sits on the menu itself; the rest is behind "More options".
+    expect(titles(replyButtons("Anything else?", "menu", []))).toEqual(["Book new appointment", "More options", "No, nothing else"]);
+    expect(titles(optionsList("What next?", "more", "en"))).toEqual(["My appointments", "Reschedule", "Cancel appointment", ...more]);
+    expect(titles(replyButtons("Keep, change or cancel it?", "manage", []))).toEqual(["Keep it", "Reschedule", "Cancel appointment", "Book new appointment", ...more]);
+    expect(titles(replyButtons("മറ്റെന്തെങ്കിലും സഹായം വേണോ?", "menu", []))).toEqual(["പുതിയ ബുക്കിംഗ്", "മറ്റ് ഓപ്ഷനുകൾ", "ഇല്ല, ഒന്നും വേണ്ട"]);
+    expect(titles(replyButtons("और कुछ?", "manage", []))).toHaveLength(8);
   });
 
   it("puts the right yes under a summary shown because the action was refused", () => {
@@ -70,7 +76,7 @@ describe("replyButtons", () => {
   });
 
   it("writes the choices out when buttons can't be sent", () => {
-    expect(buttonsAsText(replyButtons("Anything else?", "menu", [])!)).toBe("Anything else?\n\n• Book new appointment\n• My appointments\n• Reschedule\n• Cancel appointment\n• Our services\n• Our doctors\n• Opening hours\n• No, nothing else");
+    expect(buttonsAsText(replyButtons("Anything else?", "menu", [])!)).toBe("Anything else?\n\n• Book new appointment\n• More options\n• No, nothing else");
     const list = replyButtons("Slots", "times", [step("find_times", { days: [day("2026-12-15", "Dr. A")] })])!;
     expect(buttonsAsText(list)).toBe("Slots");
   });

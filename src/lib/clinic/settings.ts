@@ -15,6 +15,8 @@
 //   slotMinutes  minutes between the times offered on a day with no
 //                bookings; once a day has bookings the times fit around
 //                them instead (booking/schedule.ts)
+//   code         the clinic code at the start of every booking token
+//                (DTC-ALU-26-0001); tokens are given by the database (075)
 //
 // Who follows them:
 //   - Add appointment (appointment-dialog.tsx): no slots on a closed day,
@@ -56,6 +58,8 @@ export interface ClinicSettings {
   holidays: Holiday[];
   closures: Closure[];
   slotMinutes: number;
+  /** Letters and digits, upper case, at most 6; '' leaves it out of tokens. */
+  code: string;
 }
 
 /** Choices offered in Settings → Clinic. */
@@ -76,6 +80,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   holidays: [],
   closures: [],
   slotMinutes: 30,
+  code: "",
 };
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -90,6 +95,9 @@ export function minutesOf(time: string): number {
   const [h, m] = time.split(":").map(Number);
   return h * 60 + m;
 }
+
+/** The same rule as token_code() in migration 075. */
+export const tokenCode = (v: unknown) => (typeof v === "string" ? v.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6) : "");
 
 const text = (v: unknown) => (typeof v === "string" ? v.trim().slice(0, CLINIC_LIMITS.nameLength) : "");
 const idOf = (v: unknown, fallback: string) => (typeof v === "string" && ID.test(v) ? v : fallback);
@@ -135,7 +143,7 @@ export function parseClinicSettings(raw: unknown): ClinicSettings {
       ? Math.min(max, Math.max(min, Math.round(o.slotMinutes)))
       : DEFAULT_CLINIC_SETTINGS.slotMinutes;
 
-  return { hours, holidays, closures, slotMinutes };
+  return { hours, holidays, closures, slotMinutes, code: tokenCode(o.code) };
 }
 
 /** Weekday of a yyyy-mm-dd calendar day (no time zone involved). */

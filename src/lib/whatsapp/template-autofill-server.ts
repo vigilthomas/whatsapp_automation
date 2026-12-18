@@ -20,7 +20,7 @@ export async function loadAutofillContext(
     db.from('contacts').select('name, phone, email').eq('id', contactId).eq('account_id', accountId).maybeSingle(),
     db
       .from('appointments')
-      .select('starts_at, service, doctor:doctors(name), branch:branches(name)')
+      .select('*, doctor:doctors(name), branch:branches(name)')
       .eq('account_id', accountId)
       .eq('contact_id', contactId)
       .in('status', ['scheduled', 'confirmed'])
@@ -36,6 +36,7 @@ export async function loadAutofillContext(
   const a = appt.data as {
     starts_at: string
     service: string | null
+    token?: string | null
     doctor: { name: string } | null
     branch: { name: string } | null
   } | null
@@ -45,7 +46,7 @@ export async function loadAutofillContext(
   return {
     contact: c ? { name: c.name, phone: c.phone, email: c.email } : null,
     appointment: a
-      ? { starts_at: a.starts_at, service: a.service, doctor: a.doctor?.name ?? null, branch: a.branch?.name ?? null }
+      ? { starts_at: a.starts_at, service: a.service, token: a.token ?? null, doctor: a.doctor?.name ?? null, branch: a.branch?.name ?? null }
       : null,
     business: title || null,
     tz: config ? parseBookingConfig(config).timezone : DEFAULT_CONFIG.timezone,

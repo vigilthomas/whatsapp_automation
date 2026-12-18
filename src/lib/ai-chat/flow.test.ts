@@ -220,10 +220,25 @@ describe("booking by tapping", () => {
 
   it("leaves other messages to the model", async () => {
     const { deps } = clinic();
-    for (const id of [null, "bk:book", "ai:book:1", "ai:menu:hours", "ai:slot|2026-12-21 10:00|Dr. A"]) {
+    for (const id of [null, "bk:book", "ai:book:1", "ai:menu:hours", "ai:more:hours", "ai:more:mine", "ai:slot|2026-12-21 10:00|Dr. A"]) {
       expect(await answerTap(deps, id, "en", ctx, (c) => runTool(deps, c))).toBeNull();
     }
     expect(readTap("ai:f|l=xx|s=zzz")).toMatchObject({ lang: "en", service: "zzz" });
+  });
+});
+
+describe("anything else?", () => {
+  it("has \"No, nothing else\" as its own button, and everything else behind \"More options\"", async () => {
+    const { deps } = clinic();
+    const { tap } = tapper(deps);
+    const none = await answerTap(deps, "ai:menu:move", "en", ctx, (c) => runTool(deps, c));
+    expect(none?.payload).toMatchObject({ kind: "buttons" });
+    expect(titles(none)).toEqual(["Book new appointment", "More options", "No, nothing else"]);
+    const more = await tap(none, "More options");
+    expect(more?.payload).toMatchObject({ kind: "list", body: "What would you like to do?" });
+    expect(titles(more)).toEqual(["My appointments", "Reschedule", "Cancel appointment", "Our services", "Our doctors", "Opening hours", "No, nothing else"]);
+    expect((await tap(more, "No, nothing else"))?.text).toContain("Have a great day");
+    expect((await tap(none, "No, nothing else"))?.payload).toBeNull();
   });
 });
 

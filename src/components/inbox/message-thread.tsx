@@ -8,7 +8,7 @@ import { usePresence } from "@/hooks/use-presence";
 import { PresenceDot } from "@/components/presence/presence-dot";
 import { presenceLabel } from "@/lib/presence";
 import { cn } from "@/lib/utils";
-import { avatarColor, initialsOf } from "@/components/dashboard/clinic-widgets";
+import { avatarColor, initialsOf } from "@/lib/avatar";
 import type {
   Conversation,
   Message,

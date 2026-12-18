@@ -86,11 +86,11 @@ describe("designations — dashboard_cards (069)", () => {
   const designations = MASTER_ENTITIES.designations;
   it("keeps known card ids only", () => {
     expect(
-      sanitizeMasterInput(designations, { dashboard_cards: { disabled: ["pipeline", "x"] } }, { partial: true }),
-    ).toEqual({ ok: true, values: { dashboard_cards: { disabled: ["pipeline"] } } });
+      sanitizeMasterInput(designations, { dashboard_cards: { disabled: ["top-services", "x"] } }, { partial: true }),
+    ).toEqual({ ok: true, values: { dashboard_cards: { disabled: ["top-services"] } } });
   });
   it("refuses a non-object", () => {
-    expect(sanitizeMasterInput(designations, { dashboard_cards: ["pipeline"] }, { partial: true })).toEqual({
+    expect(sanitizeMasterInput(designations, { dashboard_cards: ["top-services"] }, { partial: true })).toEqual({
       ok: false,
       error: "dashboard_cards must be an object",
     });

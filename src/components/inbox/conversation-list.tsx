@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
-import { avatarColor, initialsOf } from "@/components/dashboard/clinic-widgets";
+import { avatarColor, initialsOf } from "@/lib/avatar";
 
 interface ConversationListProps {
   activeConversationId: string | null;
