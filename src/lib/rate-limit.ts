@@ -165,13 +165,13 @@ export const RATE_LIMITS = {
    *  key past the provider's own rate limit. 60/min ≈ three busy agents
    *  drafting flat-out. */
   aiDraftAccount: { limit: 60, windowMs: 60_000 },
-  /** AI auto-reply generation, per account. The per-conversation cap
-   *  (`auto_reply_max_per_conversation`) bounds one thread; this bounds
-   *  the whole account across threads, so a burst of inbound from many
-   *  customers at once can't run the BYO key past the provider's limit
-   *  or the owner's budget. 30/min is generous for organic inbound while
-   *  capping a stampede; excess inbounds simply don't get an auto-reply
-   *  (they still land in the inbox for a human). */
+  /** AI auto-reply generation, per account. There is no per-chat cap
+   *  any more (`auto_reply_max_per_conversation` is unused), so this is
+   *  the only bound: a burst of inbound, from one customer or many,
+   *  can't run the BYO key past the provider's limit or the owner's
+   *  budget. 30/min is generous for organic inbound while capping a
+   *  stampede. Excess inbounds don't get an auto-reply; the chat is
+   *  flagged for staff instead (lib/ai-chat/runner.ts). */
   aiAutoReplyAccount: { limit: 30, windowMs: 60_000 },
 } as const;
 

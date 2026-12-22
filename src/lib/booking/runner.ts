@@ -134,10 +134,21 @@ async function run(input: BookingInbound): Promise<{ consumed: boolean }> {
   return { consumed: true };
 }
 
+/** The table or column isn't there: its migration hasn't been run (Postgres / PostgREST codes). */
+const notMigrated = (error: { code?: string } | null) =>
+  !!error && ["42P01", "42703", "PGRST204", "PGRST205"].includes(error.code ?? "");
+
 /**
  * Everything the engine needs to find and book times for one contact.
  * Also used by the AI assistant (src/lib/ai-chat/runner.ts), which books
  * through the same `book` (re-checks the time right before saving).
+ *
+ * Throws when a query fails. An empty doctor list means "a business
+ * without doctors", bookable at any open hour, and the database's
+ * double-booking check (073) skips bookings without a doctor — so a
+ * database hiccup must never be read as "none". The same goes for leaves:
+ * unknown is not "nobody is away". Only a missing table or column
+ * (migration not run yet) counts as empty.
  */
 export async function loadDeps(
   input: Pick<BookingInbound, "accountId" | "contactId">,
@@ -163,6 +174,8 @@ export async function loadDeps(
     db.from("branches").select("id, is_active, deleted_at").eq("account_id", accountId),
     db.from("contacts").select("name").eq("id", contactId).eq("account_id", accountId).maybeSingle(),
   ]);
+  const failed = services.error ?? staff.error ?? branches.error;
+  if (failed) throw failed;
   const doctors = atOpenBranches(staff.data ?? [], branches.data ?? []);
   // Everyone works at a branch that is switched off: nothing to book. An
   // empty list alone would mean "a business without doctors", bookable
@@ -188,8 +201,9 @@ export async function loadDeps(
     leaveQuery("user_id, doctor_id, starts_on, ends_on, leave_type, late_minutes"),
   ]);
   // doctor_id arrives with 074; before that, only people with a login have leave.
-  const leaveRows = leavesWithDoctor.error ? await leaveQuery("user_id, starts_on, ends_on, leave_type, late_minutes") : leavesWithDoctor;
-  const links = linksWithTime.error ? await linkQuery("doctor_id, service_id") : linksWithTime;
+  const leaveRows = notMigrated(leavesWithDoctor.error) ? await leaveQuery("user_id, starts_on, ends_on, leave_type, late_minutes") : leavesWithDoctor;
+  const links = notMigrated(linksWithTime.error) ? await linkQuery("doctor_id, service_id") : linksWithTime;
+  for (const { error } of [leaveRows, links]) if (error && !notMigrated(error)) throw error;
   const leaves = leavesOfDoctors((leaveRows.error ? [] : (leaveRows.data ?? [])) as unknown as LeaveRow[], doctors);
   const bufferOf = new Map((services.data ?? []).map((s) => [s.name as string, Number(s.buffer_min) || 0]));
 

@@ -10,10 +10,10 @@
 // Order of checks, cheapest first:
 //   1. ai_configs row active with a key (migration 029)
 //   2. the chat is in Bot mode (061; NULL → auto_reply_enabled)
-//   3. a reply slot is free (claim_ai_reply_slot, 029 — atomic cap). The
-//      cap counts per sitting: a chat that has been quiet for
-//      SESSION_GAP_HOURS starts counting again, so a customer who booked
-//      last month can still come back to check, move or cancel it.
+//   3. the account is under its replies-per-minute limit
+//      (RATE_LIMITS.aiAutoReplyAccount), checked right before the model
+//      is called, so taps answered without it don't count. There is no
+//      cap per chat. Past the limit the chat is flagged for staff.
 // Then the model answers from the business's facts (model.ts) and its
 // actions (booking.ts): free times, booking, and the SENDER'S OWN
 // appointments — look up, cancel, reschedule. The loop itself is in
@@ -50,6 +50,7 @@ import { fillTemplateParams, suggestTemplateValues } from "@/lib/whatsapp/templa
 import { loadAutofillContext } from "@/lib/whatsapp/template-autofill-server";
 import { templateVariables } from "@/lib/whatsapp/template-validators";
 import type { MessageTemplate } from "@/types";
+import { RATE_LIMITS, checkRateLimit } from "@/lib/rate-limit";
 import { DOUBLE_BOOKED } from "@/lib/appointments/server";
 import { parseClinicSettings } from "@/lib/clinic/settings";
 import { parseVocabulary, resolveTerms } from "@/lib/vocabulary";
@@ -74,8 +75,8 @@ import { withClinic } from "@/lib/booking/clinic";
 import { addDays, candidateDays, isFree, localDay, timeLabel, zonedInstant } from "@/lib/booking/slots";
 import type { ClinicSettings } from "@/lib/clinic/settings";
 
-/** A chat quiet this long starts a new sitting: the per-chat reply cap counts again. */
-export const SESSION_GAP_HOURS = 12;
+/** Past the account's reply limit, staff are told about a chat at most once in this time. */
+const LIMIT_NOTICE = { limit: 1, windowMs: 10 * 60_000 };
 /** How far back "my appointments" looks (missed and attended ones included). */
 const OWN_HISTORY_DAYS = 30;
 /** Days of the booking window written into the prompt's calendar. */
@@ -234,7 +235,15 @@ export function contactTools(
     return deps;
   };
   const run = async (call: ToolCall): Promise<ToolResult> => {
-    const result = await runTool(await load(), call);
+    let loaded: AiDeps;
+    try {
+      loaded = await load();
+    } catch (err) {
+      // Doctors, services or leaves couldn't be read: offer nothing rather than guess.
+      console.error("[ai-chat] loading booking data failed:", err);
+      return { ok: false, error: "The booking system had a problem. Hand the chat to staff." };
+    }
+    const result = await runTool(loaded, call);
     if (!dryRun && contactId && call.tool === "book" && result.ok) {
       if (call.name && !customerName) {
         // Like the booking assistant: fill in a missing contact name, never overwrite one.
@@ -517,6 +526,12 @@ async function run({ accountId, conversationId, contactId, text, replyId, metaMe
           await sendAsBot(db, accountId, conversationId, next.text, next.payload);
           return { replied: true, handedOff: false };
         }
+      }
+      // The model is next, and it spends the account's own AI quota.
+      if (!checkRateLimit(`ai-auto-reply:${accountId}`, RATE_LIMITS.aiAutoReplyAccount).success) {
+        console.warn("[ai-chat] account reply limit reached:", { accountId, conversationId });
+        if (!checkRateLimit(`ai-limit-notice:${conversationId}`, LIMIT_NOTICE).success) return { replied: false, handedOff: false };
+        return handoff("Too many messages came in at once for the assistant to answer.");
       }
       if (!turns.length) turns.push({ role: "user", content: text });
       // A tapped time: give the model its doctor and exact start too.
