@@ -199,7 +199,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
 
           {/* Appointment block (reference) */}
           <div className="mt-4">
-            <span className="text-[11.5px] font-bold tracking-[0.06em] text-muted-foreground/80 uppercase">
+            <span className="text-[13px] font-semibold text-foreground">
               {tSidebar("appointment")}
             </span>
             {nextAppt ? (
@@ -233,7 +233,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
           {/* Conversation details (reference) */}
           {conversation && state ? (
             <div className="mt-4">
-              <span className="text-[11.5px] font-bold tracking-[0.06em] text-muted-foreground/80 uppercase">
+              <span className="text-[13px] font-semibold text-foreground">
                 {tSidebar("conversation")}
               </span>
               <div className="mt-2.5 flex flex-col gap-2 text-xs">
@@ -273,7 +273,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
 
           {/* Tags */}
           <div>
-            <div className="flex items-center gap-2 px-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-2 px-1 text-[13px] font-semibold text-foreground">
               <TagIcon className="h-3 w-3" />
               {tSidebar("tags")}
             </div>
@@ -302,7 +302,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
 
           {/* Active Deals */}
           <div>
-            <div className="flex items-center gap-2 px-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-2 px-1 text-[13px] font-semibold text-foreground">
               <DollarSign className="h-3 w-3" />
               {tSidebar("deals")}
             </div>
@@ -346,7 +346,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
 
           {/* Notes */}
           <div>
-            <div className="flex items-center gap-2 px-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-2 px-1 text-[13px] font-semibold text-foreground">
               <StickyNote className="h-3 w-3" />
               {tSidebar("notes")}
             </div>

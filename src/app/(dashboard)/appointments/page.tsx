@@ -8,8 +8,8 @@ import { Download, Plus } from "lucide-react";
 
 import { useAuth } from "@/hooks/use-auth";
 import { useLive, useLoad } from "@/hooks/use-live";
-import { daysBetween, staffInView } from "@/lib/appointments/board";
-import { loadBoardLeaves, loadBoardStaff, loadClinicSettings } from "@/lib/appointments/board-queries";
+import { daysBetween } from "@/lib/appointments/board";
+import { loadBoardPeople } from "@/lib/appointments/board-queries";
 import {
   appointmentQuery,
   countStatuses,
@@ -19,7 +19,6 @@ import {
   type AppointmentFilters,
 } from "@/lib/appointments/filters";
 import { ACTION_STATUS, patientLabel, type Appointment, type AppointmentAction } from "@/lib/appointments/model";
-import { resolveScope } from "@/lib/auth/data-scope";
 import { scopeOf } from "@/lib/auth/permissions";
 import { addDays, localDay, zonedInstant } from "@/lib/booking/slots";
 import { loadBookingHours } from "@/lib/dashboard/range-queries";
@@ -118,18 +117,9 @@ function AppointmentsPageInner() {
     if (!res.ok) throw new Error(data.error ?? `${res.status}`);
     return (data.appointments ?? []) as Appointment[];
   });
-  const people = useLoad(calendar && !profileLoading ? `people ${weekFrom}` : null, now, async () => {
-    const [staff, clinic, me] = await Promise.all([
-      loadBoardStaff(db),
-      loadClinicSettings(db),
-      db.from("profiles").select("branch_id").eq("user_id", user?.id ?? "").maybeSingle(),
-    ]);
-    const scope = resolveScope(scopeOf(permissions, "appointments"), {
-      userId: user?.id ?? "",
-      branchId: (me.data as { branch_id?: string | null } | null)?.branch_id ?? null,
-    });
-    return { staff: staffInView(staff, scope, null), clinic, leaves: await loadBoardLeaves(db, weekFrom, addDays(weekFrom, 6), staff) };
-  });
+  const people = useLoad(calendar && !profileLoading ? `people ${weekFrom}` : null, now, () =>
+    loadBoardPeople(db, { userId: user?.id ?? "", scope: scopeOf(permissions, "appointments") }, weekFrom, addDays(weekFrom, 6)),
+  );
 
   const matching = useMemo(() => (bookings.data && filters ? bookings.data.filter((a) => matchesFilters(a, filters)) : null), [bookings.data, filters]);
   const shown = useMemo(

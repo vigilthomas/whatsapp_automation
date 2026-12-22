@@ -12,6 +12,7 @@ import {
   inkOn,
   isHexColor,
   logoShapeClass,
+  menuText,
   type Branding,
   type ColorKey,
 } from '@/lib/branding';
@@ -56,8 +57,9 @@ export function BrandingPreview({ draft }: { draft: Branding }) {
       ? draft.sidebar_accent
       : null;
   const accent = darkAccent(chosen ?? '#0E9F9A');
+  const menuInk = menuText(draft);
   const c = (k: ColorKey): string => {
-    if (mode === 'light') return light(k);
+    if (mode === 'light') return k === 'sidebar_text' && menuInk ? menuInk : k === 'sidebar_text' ? DEFAULT_COLORS.sidebar_text : light(k);
     if (k === 'theme_primary' || k === 'sidebar_accent') return accent;
     return DARK[k];
   };
@@ -135,8 +137,12 @@ export function BrandingPreview({ draft }: { draft: Branding }) {
               style={
                 active
                   ? {
-                      background: `color-mix(in oklab, ${c('sidebar_accent')} 14%, transparent)`,
-                      color: c('sidebar_accent'),
+                      // The built-in menu marks the open page with a white pill.
+                      background:
+                        mode === 'light' && !menuInk
+                          ? '#FFFFFF'
+                          : `color-mix(in oklab, ${mode === 'light' && !isHexColor(draft.sidebar_accent) ? c('sidebar_text') : c('sidebar_accent')} 18%, transparent)`,
+                      color: mode === 'light' ? (menuInk ?? DEFAULT_COLORS.sidebar_bg) : c('sidebar_accent'),
                     }
                   : undefined
               }

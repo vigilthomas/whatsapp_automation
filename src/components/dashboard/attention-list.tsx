@@ -1,21 +1,22 @@
 "use client";
 
 /**
- * "Action needed": unconfirmed bookings, finished ones nobody closed, and
- * chats waiting for a person, each with its action beside it. Which ones
+ * "Action needed": finished bookings nobody closed and chats waiting for a
+ * person, each with its action beside it. Bookings still to confirm are in
+ * the "Right now" panel (right-now.tsx); this lists them only when
+ * the page has no such panel. Which ones
  * qualify is decided in lib/dashboard/attention.ts.
  */
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { toast } from "sonner";
 
-import { patientLabel, type AppointmentStatus } from "@/lib/appointments/model";
+import { useBookingStatus } from "@/hooks/use-booking-status";
+import { patientLabel } from "@/lib/appointments/model";
 import { addDays, localDay } from "@/lib/booking/slots";
 import type { WaitingChat } from "@/lib/dashboard/attention";
 import { formatClock, formatDay, type BoardAppointment } from "@/lib/appointments/board";
 import { Button } from "@/components/ui/button";
-import { useConfirm } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { CARD } from "./numbers";
 import { Skeleton } from "./skeleton";
@@ -40,33 +41,8 @@ export function AttentionList({
 }) {
   const t = useTranslations("Dashboard.todo");
   const ta = useTranslations("Appointments");
-  const confirm = useConfirm();
-  const [saving, setSaving] = useState<string | null>(null);
+  const { saving, setStatus } = useBookingStatus(onChanged);
   const today = localDay(now, tz);
-
-  const setStatus = async (a: BoardAppointment, status: AppointmentStatus) => {
-    const ok = await confirm({
-      title: ta(`confirmStatus.${status}`, { patient: patientLabel(a.contact) }),
-      description: ta("confirmStatusDesc"),
-    });
-    if (!ok) return;
-    setSaving(a.id);
-    try {
-      const res = await fetch(`/api/appointments/${a.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error);
-      toast.success(ta("statusUpdated"));
-      onChanged();
-    } catch (e) {
-      toast.error((e as Error).message || ta("updateFailed"));
-    } finally {
-      setSaving(null);
-    }
-  };
 
   /** "Today, 5:00 pm with Dr. Arjun" */
   const when = (a: BoardAppointment) => {
@@ -91,7 +67,7 @@ export function AttentionList({
 
   return (
     <section aria-labelledby="todo-title" className={cn(CARD, "min-w-0 p-5")}>
-      <h2 id="todo-title" className="font-sans text-[15px] font-semibold text-foreground">
+      <h2 id="todo-title" className="text-[17px] font-bold tracking-[-0.01em] text-foreground">
         {t("title")}
       </h2>
       {loading && !count ? (

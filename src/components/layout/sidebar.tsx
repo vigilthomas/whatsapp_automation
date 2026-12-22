@@ -136,17 +136,17 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
     };
   }, [open, onClose]);
 
-  // Reference `.nav-item`: 40px row, 10px radius, mint pill when active
-  // with the icon picked out in teal.
+  // 40px rows on the solid menu; the open page is a white pill. The tokens
+  // are turned round for the menu in globals.css.
   const rowClass = (active: boolean) =>
     cn(
-      "flex h-10 items-center gap-3 rounded-[10px] px-3 text-sm font-medium transition-colors",
+      "flex h-10 items-center gap-3 rounded-lg px-3.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-foreground",
       active
         ? "bg-mint font-semibold text-navy [&>svg]:text-teal dark:text-foreground"
         : "text-muted-foreground hover:bg-sunken hover:text-foreground",
     );
   const countClass =
-    "ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mint px-1.5 text-[11px] font-bold text-teal-700";
+    "ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mint px-1.5 text-[11px] font-bold text-teal-700 group-aria-[current=page]:bg-teal group-aria-[current=page]:text-white";
 
   return (
     <>
@@ -181,18 +181,18 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
       >
         {/* Logo row. On mobile we put a close button here; on desktop the
             close button is hidden since the sidebar is always-visible. */}
-        <div className="flex shrink-0 items-center justify-between gap-2 px-5 pt-[18px] pb-1">
+        <div className="flex shrink-0 items-center justify-between gap-2 px-5 pt-[18px] pb-2">
           <Link href="/dashboard" className="flex min-w-0 flex-1 items-center gap-2.5">
-            <BrandMark className="h-[34px] w-[34px] shrink-0" />
+            <BrandMark className="h-10 w-10 shrink-0" />
             <span className="flex min-w-0 flex-col">
               <span
-                className="line-clamp-2 font-heading text-lg leading-[1.1] font-bold break-words text-navy dark:text-foreground"
+                className="line-clamp-2 font-heading text-[16px] leading-[1.15] font-bold break-words text-foreground"
                 style={branding.title_color ? { color: "var(--brand-title)" } : undefined}
               >
                 {branding.title || t("title")}
               </span>
               <span
-                className="truncate text-[11px] text-muted-foreground"
+                className="truncate text-[12.5px] text-muted-foreground"
                 style={branding.subtitle_color ? { color: "var(--brand-subtitle)" } : undefined}
               >
                 {branding.subtitle || t("tagline")}
@@ -203,7 +203,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             type="button"
             onClick={onClose}
             aria-label={t("closeMenu")}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground lg:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sunken hover:text-foreground lg:hidden"
           >
             <X className="h-5 w-5" />
           </button>
@@ -227,7 +227,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
               return (
                 <li key={item.href}>
-                  <Link href={item.href} className={rowClass(isActive)}>
+                  <Link href={item.href} aria-current={isActive ? "page" : undefined} className={cn("group", rowClass(isActive))}>
                     <NavIcon item={item} className="size-[18px]" />
                     <span className="flex-1">{label(item)}</span>
                     {item.beta && (
@@ -266,7 +266,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             const childActive = group.id === activeGroupId;
             const listId = `sidebar-group-${group.id}`;
             return (
-              <ul key={group.id} className="mt-0.5 flex flex-col gap-0.5">
+              <ul key={group.id} className="mt-3 flex flex-col gap-0.5">
                 <li>
                   <button
                     type="button"
@@ -274,13 +274,10 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     aria-expanded={isOpen}
                     aria-controls={listId}
                     className={cn(
-                      "flex h-10 w-full items-center gap-3 rounded-[10px] px-3 text-sm font-medium transition-colors",
-                      childActive
-                        ? "text-foreground"
-                        : "text-muted-foreground hover:bg-sunken hover:text-foreground",
+                      "flex h-9 w-full items-center gap-3 rounded-lg px-3.5 text-[13px] transition-colors outline-none hover:bg-sunken hover:text-foreground focus-visible:ring-2 focus-visible:ring-foreground",
+                      childActive ? "text-foreground" : "text-muted-foreground",
                     )}
                   >
-                    <group.icon className="size-[18px]" strokeWidth={1.75} />
                     <span className="flex-1 text-left">{group.label ?? t(group.labelKey)}</span>
                     <ChevronDown
                       className={cn(
@@ -292,14 +289,14 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                   {isOpen && (
                     <ul
                       id={listId}
-                      className="mt-0.5 ml-[21px] flex flex-col gap-0.5 border-l border-border pl-2"
+                      className="mt-0.5 flex flex-col gap-0.5"
                     >
                       {group.children.map((item) => {
                         const isActive = isItemActive(item.href);
                         return (
                           <li key={item.href}>
-                            <Link href={item.href} className={cn(rowClass(isActive), "h-9 text-[13.5px]")}>
-                              <NavIcon item={item} className="size-4" />
+                            <Link href={item.href} aria-current={isActive ? "page" : undefined} className={cn("group", rowClass(isActive))}>
+                              <NavIcon item={item} className="size-[18px]" />
                               <span className="flex-1">{label(item)}</span>
                               {item.beta && (
                                 <span
@@ -326,7 +323,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                 const isActive = isItemActive(item.href);
                 return (
                   <li key={item.href}>
-                    <Link href={item.href} className={rowClass(isActive)}>
+                    <Link href={item.href} aria-current={isActive ? "page" : undefined} className={cn("group", rowClass(isActive))}>
                       <NavIcon item={item} className="size-[18px]" />
                       <span className="flex-1">{label(item)}</span>
                     </Link>
@@ -342,12 +339,12 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             Settings). Outside the scrolling <nav> so it stays in view however
             many groups are open. */}
         <div className="shrink-0 px-3.5 pb-4">
-          <ul className="flex flex-col gap-0.5 border-t border-sidebar-border pt-3">
+          <ul className="flex flex-col gap-0.5 border-t border-border pt-3">
             {section("bottom").items.filter(isItemVisible).map((item) => {
               const isActive = pathname.startsWith(item.href);
               return (
                 <li key={item.href}>
-                  <Link href={item.href} className={rowClass(isActive)}>
+                  <Link href={item.href} aria-current={isActive ? "page" : undefined} className={cn("group", rowClass(isActive))}>
                     <NavIcon item={item} className="size-[18px]" />
                     {label(item)}
                   </Link>

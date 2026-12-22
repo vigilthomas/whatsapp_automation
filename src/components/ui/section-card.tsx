@@ -20,11 +20,11 @@ export function SectionCard({
 }) {
   return (
     <section
-      className={cn("rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xs", className)}
+      className={cn("rounded-xl border border-border bg-card p-5 text-card-foreground", className)}
     >
       {title || action ? (
         <div className="mb-4 flex items-center justify-between gap-3">
-          {title ? <h3 className="text-sm font-semibold text-foreground">{title}</h3> : <span />}
+          {title ? <h3 className="text-[17px] font-bold tracking-[-0.01em] text-foreground">{title}</h3> : <span />}
           {action}
         </div>
       ) : null}

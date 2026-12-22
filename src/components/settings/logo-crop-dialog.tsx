@@ -17,6 +17,8 @@ import { LogoShapePicker } from "./logo-shape-picker";
 
 const VIEW_W = 440;
 const VIEW_H = 320;
+/** What the dialog and its padding take from a phone's width. */
+const VIEW_GAP = 88;
 /** Under the database's 700,000-character limit for an uploaded logo. */
 const DATA_URL_MAX = 690_000;
 
@@ -44,6 +46,7 @@ export function LogoCropDialog({
 }) {
   const t = useTranslations("Settings.branding");
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [viewW, setViewW] = useState(VIEW_W);
   const [rect, setRect] = useState<Rect | null>(null);
   const drag = useRef<Drag | null>(null);
   const square = shape === "circle" || shape === "rounded";
@@ -54,7 +57,9 @@ export function LogoCropDialog({
     let active = true;
     const el = new Image();
     el.onload = () => {
-      if (active) setImg(el);
+      if (!active) return;
+      setViewW(Math.min(VIEW_W, window.innerWidth - VIEW_GAP));
+      setImg(el);
     };
     el.src = src;
     return () => {
@@ -74,7 +79,7 @@ export function LogoCropDialog({
     setRect(initialCrop(w, h, square));
   }
 
-  const scale = w && h ? Math.min(VIEW_W / w, VIEW_H / h) : 1;
+  const scale = w && h ? Math.min(viewW / w, VIEW_H / h) : 1;
   const box = rect ?? { x: 0, y: 0, w: 0, h: 0 };
 
   const start = (kind: Drag["kind"]) => (e: ReactPointerEvent) => {
@@ -170,7 +175,7 @@ export function LogoCropDialog({
                   aria-hidden
                   onPointerDown={start(c)}
                   className={cn(
-                    "absolute size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-black/30 bg-white shadow",
+                    "absolute size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-black/30 bg-white shadow before:absolute before:-inset-3 before:content-['']",
                     c === "nw" || c === "se" ? "cursor-nwse-resize" : "cursor-nesw-resize",
                   )}
                   style={{

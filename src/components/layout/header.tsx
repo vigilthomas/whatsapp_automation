@@ -51,7 +51,7 @@ interface HeaderProps {
 }
 
 /**
- * Top bar from the Clinicoro reference: a 60px white strip with a wide
+ * Top bar: a 60px white strip with a wide
  * global search (Ctrl+K focuses it; Enter jumps to Contacts with the
  * query), the notifications bell with an unread dot, and the account
  * menu (profile, settings, sign out). On mobile it
@@ -139,12 +139,14 @@ export function Header({ onOpenSidebar }: HeaderProps) {
 
       <Link
         href="/notifications"
-        aria-label={t("notifications")}
+        aria-label={unread > 0 ? `${t("notifications")} (${unread})` : t("notifications")}
         className="relative flex size-[38px] items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-sunken hover:text-foreground"
       >
         <Bell className="size-5" strokeWidth={1.75} />
         {unread > 0 && (
-          <i className="absolute top-[9px] right-[10px] size-[7px] rounded-full border-2 border-card bg-[#E0533E]" />
+          <span className="absolute top-0.5 right-0 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#A5301F] px-1 text-[11px] font-bold text-white" aria-hidden>
+            {unread > 9 ? "9+" : unread}
+          </span>
         )}
       </Link>
 
@@ -155,7 +157,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
         >
           <Avatar className="size-8 shrink-0">
             {profile?.avatar_url ? <AvatarImage src={profile.avatar_url} alt={profile.full_name ?? t("defaultAvatar")} /> : null}
-            <AvatarFallback className="bg-[#3E6FB5] text-xs font-bold text-white">{initials}</AvatarFallback>
+            <AvatarFallback className="bg-primary text-xs font-bold text-primary-foreground">{initials}</AvatarFallback>
           </Avatar>
           <span className="hidden max-w-[200px] truncate text-[13.5px] font-semibold text-foreground lg:inline">
             {name}

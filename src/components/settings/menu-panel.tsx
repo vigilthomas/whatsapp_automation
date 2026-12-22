@@ -542,7 +542,7 @@ export function MenuPanel() {
                     return (
                       <div key={group}>
                         {group !== "top" && (
-                          <p className="px-1 pb-1 text-[11px] font-semibold tracking-[0.09em] text-muted-foreground uppercase">
+                          <p className="px-1 pb-1 text-[13px] font-semibold text-foreground">
                             {tSettings(`groups.${group}`)}
                           </p>
                         )}

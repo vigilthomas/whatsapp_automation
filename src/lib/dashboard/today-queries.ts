@@ -14,18 +14,26 @@ type DB = SupabaseClient
 const SELECT =
   'id, starts_at, ends_at, status, source, service, doctor_id, contact:contacts(id, name, phone), doctor:doctors(id, name)'
 
-/** How many bookings today has. */
-export async function countToday(db: DB, today: string, tz: string, branch: string | null): Promise<number> {
-  let q = db
-    .from('appointments')
-    .select('id', { count: 'exact', head: true })
-    .neq('status', 'cancelled')
-    .gte('starts_at', zonedInstant(today, 0, tz).toISOString())
-    .lt('starts_at', zonedInstant(addDays(today, 1), 0, tz).toISOString())
-  if (branch) q = q.eq('branch_id', branch)
-  const { count, error } = await q
-  if (error) throw error
-  return count ?? 0
+/** PostgREST answers with at most this many rows. */
+const PAGE = 1000
+
+/** Every booking of the `days` days from `fromDay`, cancelled ones too, in order. */
+export async function loadBookingsFrom(db: DB, fromDay: string, days: number, tz: string, branch: string | null): Promise<BoardAppointment[]> {
+  const out: BoardAppointment[] = []
+  for (let at = 0; ; at += PAGE) {
+    let q = db
+      .from('appointments')
+      .select(SELECT)
+      .gte('starts_at', zonedInstant(fromDay, 0, tz).toISOString())
+      .lt('starts_at', zonedInstant(addDays(fromDay, days), 0, tz).toISOString())
+    if (branch) q = q.eq('branch_id', branch)
+    // `id` breaks ties, so no booking is skipped or repeated between pages.
+    const { data, error } = await q.order('starts_at', { ascending: true }).order('id', { ascending: true }).range(at, at + PAGE - 1)
+    if (error) throw error
+    const rows = (data ?? []) as unknown as BoardAppointment[]
+    out.push(...rows)
+    if (rows.length < PAGE) return out
+  }
 }
 
 /** The first booking still to come, however far ahead. */

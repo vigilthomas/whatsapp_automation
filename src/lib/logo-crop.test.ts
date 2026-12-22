@@ -23,6 +23,13 @@ describe("logo crop selection", () => {
     expect(resizeCrop(r, "ne", 20, 0, 400, 200, true)).toEqual({ x: 100, y: 30, w: 120, h: 120 });
   });
 
+  it("a square shrinks when only one direction is given (Shift + Left or Up)", () => {
+    const r = { x: 100, y: 50, w: 100, h: 100 };
+    expect(resizeCrop(r, "se", -20, 0, 400, 200, true)).toEqual({ x: 100, y: 50, w: 80, h: 80 });
+    expect(resizeCrop(r, "se", 0, -20, 400, 200, true)).toEqual({ x: 100, y: 50, w: 80, h: 80 });
+    expect(resizeCrop(r, "nw", 20, 0, 400, 200, true)).toEqual({ x: 120, y: 70, w: 80, h: 80 });
+  });
+
   it("never shrinks below the minimum or flips inside out", () => {
     const r = { x: 100, y: 50, w: 100, h: 100 };
     const out = resizeCrop(r, "se", -300, -300, 400, 200, false);

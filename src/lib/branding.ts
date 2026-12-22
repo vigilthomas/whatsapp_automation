@@ -29,19 +29,19 @@ export type ColorKey = (typeof COLOR_KEYS)[number];
 
 /** Clinicoro's own light-mode colours — what a colour left empty looks like (globals.css). */
 export const DEFAULT_COLORS: Record<ColorKey, string> = {
-  sidebar_bg: "#FFFFFF",
-  sidebar_text: "#627485",
-  sidebar_accent: "#0E9F9A",
-  title_color: "#0B2740",
-  subtitle_color: "#627485",
-  theme_primary: "#0B2740",
+  sidebar_bg: "#0E5563",
+  sidebar_text: "#DEE8EA",
+  sidebar_accent: "#FFFFFF",
+  title_color: "#FFFFFF",
+  subtitle_color: "#DEE8EA",
+  theme_primary: "#0E5563",
   /** Shown only as the swatch fallback; when empty the app picks `inkOn(primary)` (see buttonText). */
   theme_button_text: "#FFFFFF",
-  theme_text: "#172B3A",
-  theme_muted: "#627485",
-  theme_bg: "#F4F8FA",
+  theme_text: "#1D2729",
+  theme_muted: "#4F5B5D",
+  theme_bg: "#F0F3F2",
   theme_surface: "#FFFFFF",
-  theme_danger: "#B4232B",
+  theme_danger: "#8F2A1C",
 };
 
 export type Branding = {
@@ -160,6 +160,21 @@ export function darkAccent(hex: string): string {
   return out;
 }
 
+/** Lowest contrast a menu colour may have on the menu's background before it's ignored. */
+const MENU_MIN_CONTRAST = 3;
+
+/**
+ * The menu's text colour in light mode, or null for the built-in look.
+ * A saved text colour the menu's background would swallow is ignored: text
+ * picked for the old white menu (dark grey, say) must not vanish on the
+ * lagoon one. A custom background with no usable text gets white or dark.
+ */
+export function menuText(b: Pick<Branding, "sidebar_bg" | "sidebar_text" | "sidebar_accent">): string | null {
+  const bg = isHexColor(b.sidebar_bg) ? b.sidebar_bg : DEFAULT_COLORS.sidebar_bg;
+  if (isHexColor(b.sidebar_text) && contrast(b.sidebar_text, bg) >= MENU_MIN_CONTRAST) return b.sidebar_text;
+  return isHexColor(b.sidebar_bg) || isHexColor(b.sidebar_accent) ? inkOn(bg) : null;
+}
+
 const derived = (p: string) => [
   `--primary-hover:color-mix(in oklab, ${p} 85%, black)`,
   `--primary-soft:color-mix(in oklab, ${p} 12%, transparent)`,
@@ -184,6 +199,7 @@ export function brandingCss(b: Branding): string {
     light.push(...derived(b.theme_primary));
     if (!isHexColor(b.theme_button_text)) light.push(`--primary-foreground:${inkOn(b.theme_primary)}`);
   }
+  if (isHexColor(b.sidebar_bg)) light.push(`--menu-ink:${inkOn(b.sidebar_bg)}`);
   if (isHexColor(b.sidebar_accent)) light.push(`--sidebar-primary-foreground:${inkOn(b.sidebar_accent)}`);
   if (!light.length) return "";
 
@@ -192,7 +208,7 @@ export function brandingCss(b: Branding): string {
   // The sidebar's rows are styled with the app-wide tokens (muted text, mint,
   // navy, teal, sunken), so inside the sidebar point those at its own colours;
   // otherwise a dark sidebar preset leaves grey text on a dark background.
-  const text = isHexColor(b.sidebar_text) ? b.sidebar_text : null;
+  const text = menuText(b);
   const accentSide = isHexColor(b.sidebar_accent) ? b.sidebar_accent : null;
   const side: string[] = [];
   if (text) {
@@ -200,9 +216,12 @@ export function brandingCss(b: Branding): string {
     side.push(`--sunken:color-mix(in oklab, ${text} 12%, transparent)`);
     side.push(`--border:color-mix(in oklab, ${text} 18%, transparent)`);
   }
-  if (accentSide) {
-    side.push(`--teal:${accentSide}`, `--teal-700:${accentSide}`);
-    side.push(`--mint:color-mix(in oklab, ${accentSide} 18%, transparent)`);
+  // With custom colours the open page's row is a tint (of the highlight, or
+  // of the text) under the text colour, not the built-in white pill.
+  const tint = accentSide ?? text;
+  if (tint) {
+    side.push(`--teal:${tint}`, `--teal-700:${tint}`);
+    side.push(`--mint:color-mix(in oklab, ${tint} 18%, transparent)`);
   }
   if (side.length) css += `html[data-mode="light"][data-brand] aside[aria-label="Primary"]{${side.join(";")}}`;
   const chosen = isHexColor(b.theme_primary) ? b.theme_primary : isHexColor(b.sidebar_accent) ? b.sidebar_accent : null;

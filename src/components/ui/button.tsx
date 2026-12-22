@@ -8,9 +8,9 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // Reference `.btn.primary` — navy, subtle lift on hover.
+        // The main action: solid in the brand colour.
         default:
-          "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(11,39,64,.2)] hover:bg-primary-hover [a]:hover:bg-primary-hover",
+          "bg-primary text-primary-foreground hover:bg-primary-hover [a]:hover:bg-primary-hover",
         // Reference `.btn.ghost` — white with the stronger line colour.
         outline:
           "border-input bg-card text-foreground hover:bg-sunken aria-expanded:bg-sunken dark:border-input dark:bg-input/30 dark:hover:bg-input/50",

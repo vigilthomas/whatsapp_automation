@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { NextIntlClientProvider } from 'next-intl';
 import { getLocale, getMessages } from 'next-intl/server';
-import { Manrope, Sora } from "next/font/google";
+import { Schibsted_Grotesk } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
 import { ThemeProvider } from "@/hooks/use-theme";
@@ -17,18 +17,12 @@ import {
   MODES,
 } from "@/lib/themes";
 
-// Clinicoro type pair from the design reference: Manrope for body
-// copy, Sora for display (headings, big numbers). Both exposed as CSS
-// variables that globals.css maps to `font-sans` / `font-heading`.
-const manrope = Manrope({
+// One family for everything, from the approved design. globals.css maps
+// `font-heading` to it too (--font-heading falls back to --font-sans).
+const schibsted = Schibsted_Grotesk({
   variable: "--font-sans",
-  subsets: ["latin"],
+  subsets: ["latin", "latin-ext"],
   weight: ["400", "500", "600", "700"],
-});
-const sora = Sora({
-  variable: "--font-heading",
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
 });
 
 export const metadata: Metadata = {
@@ -101,7 +95,7 @@ export default async function RootLayout({
       lang={locale}
       data-theme={DEFAULT_THEME}
       data-mode={DEFAULT_MODE}
-      className={`${manrope.variable} ${sora.variable} h-full antialiased`}
+      className={`${schibsted.variable} h-full antialiased`}
       // The `theme-boot` script below rewrites `data-theme` and
       // `data-mode` on <html> from localStorage before React hydrates,
       // so for any non-default choice the client DOM intentionally

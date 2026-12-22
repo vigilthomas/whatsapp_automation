@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BLANK_BRANDING, DEFAULT_COLORS, buttonText, BRANDING_CACHE_KEY, BRAND_STYLE_ID, DARK_BG, brandBootJs, brandingCss, checkLogoFile, checkLogoUrl, contrast, inkOn, isHexColor, retitle, sniffImage, logoShapeClass, lockscreenOf } from "./branding";
+import { menuText, BLANK_BRANDING, DEFAULT_COLORS, buttonText, BRANDING_CACHE_KEY, BRAND_STYLE_ID, DARK_BG, brandBootJs, brandingCss, checkLogoFile, checkLogoUrl, contrast, inkOn, isHexColor, retitle, sniffImage, logoShapeClass, lockscreenOf } from "./branding";
 
 describe("brandingCss", () => {
   it("is empty when nothing is set (untouched install looks like Clinicoro)", () => {
@@ -152,5 +152,20 @@ describe("button text colour (068)", () => {
   it("works with only the button text set (default main colour)", () => {
     const css = brandingCss({ ...BLANK_BRANDING, theme_button_text: "#FFEE00" });
     expect(css).toContain("--primary-foreground:#FFEE00");
+  });
+});
+
+describe("menu text stays readable", () => {
+  it("ignores a saved text colour the menu background would swallow", () => {
+    const b = { ...BLANK_BRANDING, sidebar_text: "#323232" };
+    expect(menuText(b)).toBeNull();
+    expect(brandingCss(b)).not.toContain("aside[");
+  });
+
+  it("keeps a readable one, and picks white or dark for a custom background", () => {
+    expect(menuText({ ...BLANK_BRANDING, sidebar_text: "#FFF7D6" })).toBe("#FFF7D6");
+    expect(menuText({ ...BLANK_BRANDING, sidebar_bg: "#FFFFFF" })).toBe(inkOn("#FFFFFF"));
+    expect(menuText({ ...BLANK_BRANDING, sidebar_bg: "#FFFFFF", sidebar_text: "#323232" })).toBe("#323232");
+    expect(menuText(BLANK_BRANDING)).toBeNull();
   });
 });

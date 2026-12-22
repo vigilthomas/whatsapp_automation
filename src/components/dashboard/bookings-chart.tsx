@@ -13,8 +13,8 @@ import { cn } from "@/lib/utils";
  * and the dark ground, so they don't follow the branding colour.
  */
 const SERIES = [
-  { key: "whatsapp", color: "var(--teal)" },
-  { key: "desk", color: "var(--chart-2)" },
+  { key: "whatsapp", color: "var(--series-1)" },
+  { key: "desk", color: "var(--series-2)" },
 ] as const;
 
 /** A round, even number at or above `n`, so its half is whole too. */
@@ -32,7 +32,7 @@ export function BookingsChart({ columns }: { columns: BookingColumn[] }) {
   return (
     <figure className="relative">
       <figcaption className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
-        <h2 className="font-sans text-[15px] font-semibold text-foreground">{t("bookings-line")}</h2>
+        <h2 className="text-[17px] font-bold tracking-[-0.01em] text-foreground">{t("bookings-line")}</h2>
         <span className="text-muted-foreground flex gap-4 text-[12.5px]">
           {SERIES.map((s) => (
             <span key={s.key} className="flex items-center gap-1.5">

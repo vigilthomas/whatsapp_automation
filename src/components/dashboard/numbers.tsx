@@ -2,13 +2,12 @@
 
 /**
  * The dashboard's cards over a date range: the graph first, then the
- * numbers and rankings, with "Action needed" (`aside`) beside them. On a
- * phone the aside comes right after the graph.
+ * numbers and rankings.
  *
  * Each one says what it was in the period before rather than a percentage:
  * from 1 booking to 3 is "+200%", which sounds like news and isn't.
  */
-import { useMemo, type ReactNode } from "react";
+import { useMemo } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ArrowDown, ArrowUp } from "lucide-react";
@@ -42,7 +41,7 @@ export const NUMBER_IDS: readonly string[] = [
 ];
 
 /** The look every card on the dashboard shares. */
-export const CARD = "rounded-2xl border border-border bg-card shadow-card";
+export const CARD = "rounded-xl border border-border bg-card shadow-card";
 
 /** Rows in a ranking before the rest are added up. */
 const TOP = 5;
@@ -53,7 +52,6 @@ export function Numbers({
   branch,
   now,
   narrowed,
-  aside,
 }: {
   cards: readonly string[];
   range: DateRange;
@@ -61,7 +59,6 @@ export function Numbers({
   now: Date;
   /** A branch is chosen or the role sees only part: contacts still count everyone. */
   narrowed: boolean;
-  aside: ReactNode;
 }) {
   const t = useTranslations("Dashboard.numbers");
   const { defaultCurrency } = useAuth();
@@ -113,9 +110,9 @@ export function Numbers({
   const rankings = shows("top-services") || shows("staff-bookings");
 
   return (
-    <div className={cn("grid grid-cols-1 gap-5", aside && cards.length > 0 && "xl:grid-cols-[minmax(0,1fr)_380px] xl:grid-rows-[auto_auto_1fr]")}>
+    <div className="grid grid-cols-1 gap-[18px]">
       {shows("bookings-line") ? (
-        <section className={cn(CARD, "min-w-0 p-5 xl:col-start-1")}>
+        <section className={cn(CARD, "min-w-0 p-5")}>
           {cur ? (
             <BookingsChart columns={bookingColumns(cur, range)} />
           ) : appts.failed ? (
@@ -126,10 +123,8 @@ export function Numbers({
         </section>
       ) : null}
 
-      {aside ? <div className={cn("min-w-0", cards.length > 0 && "xl:col-start-2 xl:row-span-3 xl:row-start-1")}>{aside}</div> : null}
-
       {stats ? (
-        <section aria-label={t("title")} className="min-w-0 xl:col-start-1">
+        <section aria-label={t("title")} className="min-w-0">
           <dl className="flex flex-wrap gap-3">
             {stat("stat-bookings-today", (r) => r.filter(live).length, num)}
             {stat("stat-completed", completed, num)}
@@ -157,7 +152,7 @@ export function Numbers({
       ) : null}
 
       {cur && rankings ? (
-        <div className="grid min-w-0 items-start gap-5 sm:grid-cols-2 xl:col-start-1">
+        <div className="grid min-w-0 items-start gap-[18px] sm:grid-cols-2">
           {shows("top-services") ? (
             <Ranking
               title={t("top-services")}
@@ -261,7 +256,7 @@ function Stat({ label, href, value, before, show, loading, failed, upIsGood = tr
         {loading ? (
           <Skeleton className="my-1.5 h-7 w-20" />
         ) : (
-          <span className="font-heading text-[27px] leading-10 font-semibold tracking-[-0.02em] text-foreground">
+          <span className="font-heading text-[27px] leading-10 font-bold tracking-[-0.025em] text-foreground">
             {href ? (
               <Link
                 href={href}
@@ -305,7 +300,7 @@ function Ranking({ title, rows }: { title: string; rows: { name: string; count: 
   const rest = rows.slice(shown).reduce((n, r) => n + r.count, 0);
   return (
     <div className={cn(CARD, "min-w-0 p-5")}>
-      <h3 className="font-sans text-[14px] font-semibold text-foreground">{title}</h3>
+      <h3 className="text-[17px] font-bold tracking-[-0.01em] text-foreground">{title}</h3>
       {rows.length ? (
         <ol className="mt-4 space-y-3">
           {rows.slice(0, shown).map((r, i) => (
@@ -314,7 +309,7 @@ function Ranking({ title, rows }: { title: string; rows: { name: string; count: 
                 <span className="truncate text-foreground">{r.name}</span>
                 <span className="font-semibold text-foreground tabular-nums">{r.count}</span>
               </div>
-              <span className="mt-1 block h-1.5 rounded-r-[4px] bg-teal" style={{ width: `${(r.count / max) * 100}%` }} aria-hidden />
+              <span className="mt-1 block h-1.5 rounded-r-[4px] bg-[var(--series-1)]" style={{ width: `${(r.count / max) * 100}%` }} aria-hidden />
             </li>
           ))}
           {rest ? (

@@ -8,35 +8,41 @@ import { Plus } from 'lucide-react'
 
 import { useAuth } from '@/hooks/use-auth'
 import { useBranding } from '@/hooks/use-branding'
-import { patientLabel } from '@/lib/appointments/model'
+import { buildBoard, formatDay } from '@/lib/appointments/board'
+import { loadBoardPeople } from '@/lib/appointments/board-queries'
 import { scopeOf } from '@/lib/auth/permissions'
 import { addDays, localDay } from '@/lib/booking/slots'
+import { cn } from '@/lib/utils'
+import { formatCurrency } from '@/lib/currency'
 import { bookingsToDo } from '@/lib/dashboard/attention'
-import { formatClock, formatDay, type BoardAppointment } from '@/lib/appointments/board'
 import {
-  countToday,
+  loadBookingsFrom,
   loadNextAppointment,
   loadOpenBookings,
   loadWaitingChats,
 } from '@/lib/dashboard/today-queries'
 import { branchChoices, clampBranch, filtersToQuery, parseFilters, type BranchOption, type DashboardFilters } from '@/lib/dashboard/filters'
 import { resolveRange } from '@/lib/dashboard/range'
-import { loadBookingHours } from '@/lib/dashboard/range-queries'
+import { loadBookingHours, loadServicePrices } from '@/lib/dashboard/range-queries'
 import { SECTOR_CARDS, visibleCards } from '@/lib/dashboard/sectors'
+import { dayMoney, dayNumbers, fullness, greetingAt } from '@/lib/dashboard/today'
 import { createClient } from '@/lib/supabase/client'
 import { defaultSector, isSector, parseVocabulary } from '@/lib/vocabulary'
 
 import { AttentionList } from '@/components/dashboard/attention-list'
 import { NUMBER_IDS, Numbers, RangePicker } from '@/components/dashboard/numbers'
+import { RightNow } from '@/components/dashboard/right-now'
 import { Skeleton } from '@/components/dashboard/skeleton'
+import { DayLanes, DaySchedule, DayStats, TwoWeeks } from '@/components/dashboard/today'
 import { useLive, useLoad } from '@/hooks/use-live'
 import { Button } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
 
 /**
- * Dashboard — today in a line, then cards: the graph, the numbers and
- * rankings, with what needs action beside them. The day itself is the
- * calendar on the Appointments page.
+ * Dashboard — today first: its numbers, who's busy, the schedule and the
+ * next two weeks, with the "Right now" panel beside them. Under
+ * that, the graph, numbers and rankings over a chosen period. Working on
+ * a day (moving, filtering, other days) is the Appointments page's job.
  *
  * Which parts show = the business type's list (lib/dashboard/sectors.ts)
  * ∩ modules the viewer can read ∩ parts not switched off for their role
@@ -52,9 +58,12 @@ export default function DashboardPage() {
   )
 }
 
+/** How far the "next two weeks" look, today included. */
+const DAYS = 14
+
 function Dashboard() {
   const t = useTranslations('Dashboard')
-  const { user, profileLoading, can, permissions, dashboardDisabled } = useAuth()
+  const { user, profile, profileLoading, can, permissions, dashboardDisabled, defaultCurrency } = useAuth()
   const { branding } = useBranding()
   const pathname = usePathname()
   const params = useSearchParams()
@@ -133,48 +142,79 @@ function Dashboard() {
 
   const at = `${tz}|${branch ?? ''}`
 
-  const headline = useLoad(ready && showToday ? `headline ${today}|${at}` : null, now, async () => {
-    const [count, next] = await Promise.all([countToday(db, today, tz!, branch), loadNextAppointment(db, now, branch)])
-    return { count, next }
-  })
+  const next = useLoad(ready && showToday ? `next ${at}` : null, now, () => loadNextAppointment(db, now, branch))
+  const bookings = useLoad(ready && showToday ? `two weeks ${today}|${at}` : null, now, () => loadBookingsFrom(db, today, DAYS, tz!, branch))
+  const people = useLoad(ready && showToday ? `people ${today}` : null, now, () =>
+    loadBoardPeople(db, { userId: user?.id ?? '', scope }, today, today),
+  )
+  const showMoney = showToday && visible.includes('stat-takings')
+  const prices = useLoad(ready && showMoney ? 'prices today' : null, now, () => loadServicePrices(db))
   const open = useLoad(ready && todoBookings ? `to do ${at}` : null, now, () => loadOpenBookings(db, now, branch))
   const chats = useLoad(ready && todoChats ? 'waiting chats' : null, now, () => loadWaitingChats(db))
 
-  /** "Next: Vigil, 5:00 pm with Dr. Arjun." */
-  const nextUp = (a: BoardAppointment) => {
-    const d = localDay(new Date(a.starts_at), tz!)
-    const who = a.doctor ? 'With' : ''
-    const values = { patient: patientLabel(a.contact), time: formatClock(a.starts_at, tz!), name: a.doctor?.name ?? '' }
-    if (d === today) return t(`headline.nextToday${who}`, values)
-    const on = d === addDays(today, 1) ? t('headline.tomorrow') : formatDay(d, { weekday: 'long', day: 'numeric', month: 'long' })
-    return t(`headline.nextOn${who}`, { ...values, day: on })
-  }
+  const board = useMemo(
+    () =>
+      bookings.data && people.data && tz
+        ? buildBoard({
+            day: today,
+            tz,
+            appointments: bookings.data,
+            ...people.data,
+            staff: people.data.staff.filter((p) => !branch || p.branch_id === branch),
+          })
+        : null,
+    [bookings.data, people.data, tz, today, branch],
+  )
+  const money = showMoney && bookings.data && prices.data && tz ? dayMoney(today, bookings.data, tz, prices.data) : undefined
+  const formatMoney = (n: number) => formatCurrency(n, defaultCurrency)
+  const todo = open.data ? bookingsToDo(open.data, now) : null
+  // Bookings to confirm live in the "Right now" panel; the list keeps the rest.
+  const panel = showToday || todoBookings
+  const firstName = profile?.full_name?.trim().split(/\s+/)[0]
+  const greeting = tz ? greetingAt(now, tz) : null
   const onlyPart = scope.type === 'own' ? t('headline.onlyYours') : scope.type === 'branch' ? t('headline.onlyYourBranch') : null
 
+  const todayRows = tz ? (bookings.data ?? []).filter((a) => localDay(new Date(a.starts_at), tz) === today) : []
+  // Beside a long schedule the list fills the space next to it; under a
+  // short one it would leave a hole there, so it goes across the page.
+  const busyDay = todayRows.length >= 5
+  const attention =
+    showTodo && tz ? (
+      <AttentionList
+        bookings={!todoBookings ? undefined : todo ? { ...todo, confirm: [] } : open.failed ? 'failed' : null}
+        chats={!todoChats ? undefined : (chats.data ?? (chats.failed ? 'failed' : null))}
+        now={now}
+        tz={tz}
+        canEdit={can('appointments', 'edit')}
+        onChanged={refresh}
+      />
+    ) : null
+
   return (
-    <div className="flex flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+    // On a wide screen the panel runs to the edges of the page, so the page
+    // takes back the shell's padding (dashboard-shell.tsx: 26px 28px 32px).
+    // Not at the top when the account notice is above it.
+    <div
+      className={cn(
+        'grid grid-cols-1 gap-[18px]',
+        ready &&
+          panel &&
+          'xl:-mr-7 xl:-mb-8 xl:min-h-[calc(100dvh-60px)] xl:grid-cols-[minmax(0,1fr)_auto] xl:grid-rows-[auto_1fr] xl:gap-x-7 xl:first:-mt-[26px]',
+      )}
+    >
+      <header className={cn('flex flex-wrap items-end justify-between gap-x-6 gap-y-4', ready && panel && 'xl:col-start-1 xl:pt-[26px]')}>
         <div className="min-w-0">
-          {today ? (
-            <h1 className="text-[28px] leading-9 font-semibold tracking-[-0.02em] text-foreground">
-              {formatDay(today, { weekday: 'long', day: 'numeric', month: 'long' })}
-            </h1>
+          {greeting && !profileLoading ? (
+            <>
+              <h1 className="text-2xl leading-tight font-bold tracking-[-0.025em] break-words text-foreground sm:text-[27px]">
+                {firstName ? t(`greeting.${greeting}`, { name: firstName }) : t(`greeting.${greeting}NoName`)}
+              </h1>
+              <p className="mt-1 text-[15px] text-foreground">{formatDay(today, { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+              {onlyPart && showToday ? <p className="mt-0.5 text-sm text-muted-foreground">{onlyPart}</p> : null}
+            </>
           ) : (
-            <Skeleton className="h-9 w-64" />
+            <Skeleton className="h-14 w-64" />
           )}
-          {showToday ? (
-            <p className="mt-1 min-h-6 text-[15px] leading-6 text-muted-foreground">
-              {headline.data
-                ? [
-                    t('headline.today', { count: headline.data.count }),
-                    headline.data.next ? nextUp(headline.data.next) : t('headline.noneNext'),
-                    onlyPart,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')
-                : null}
-            </p>
-          ) : null}
         </div>
         <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
           {!choices.hidden ? (
@@ -192,9 +232,6 @@ function Dashboard() {
               ))}
             </NativeSelect>
           ) : null}
-          {range && numbers.length ? (
-            <RangePicker filters={{ ...filters, branch }} range={range} today={today} onChange={setFilters} />
-          ) : null}
           {can('appointments', 'write') && !profileLoading ? (
             <Button size="lg" render={<Link href="/appointments?new=1" />}>
               <Plus className="size-4" strokeWidth={2.2} />
@@ -204,31 +241,75 @@ function Dashboard() {
         </div>
       </header>
 
-      {!ready || !range ? (
-        <Skeleton className="h-[420px] w-full rounded-2xl" />
-      ) : !showToday && !showTodo && !numbers.length ? (
-        <p className="rounded-2xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{t('empty')}</p>
-      ) : (
-        <Numbers
-          cards={numbers}
-          range={range}
-          branch={branch}
+      {ready && panel ? (
+        <RightNow
+          className="rounded-xl xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:rounded-none"
+          next={!showToday ? undefined : next.data ? next.data : next.failed ? 'failed' : bookings.data || bookings.failed ? null : 'loading'}
+          confirm={!todoBookings ? undefined : (todo?.confirm ?? (open.failed ? 'failed' : 'loading'))}
+          money={money}
           now={now}
-          narrowed={!!branch || scope.type !== 'all'}
-          aside={
-            showTodo ? (
-              <AttentionList
-                bookings={!todoBookings ? undefined : open.data ? bookingsToDo(open.data, now) : open.failed ? 'failed' : null}
-                chats={!todoChats ? undefined : (chats.data ?? (chats.failed ? 'failed' : null))}
-                now={now}
-                tz={range.tz}
-                canEdit={can('appointments', 'edit')}
-                onChanged={refresh}
-              />
-            ) : null
-          }
+          tz={tz}
+          canEdit={can('appointments', 'edit')}
+          onChanged={refresh}
+          formatMoney={formatMoney}
         />
-      )}
+      ) : null}
+
+      <div className={cn('flex min-w-0 flex-col gap-[18px]', ready && panel && 'xl:col-start-1 xl:pb-8')}>
+        {!ready || !range ? (
+          <Skeleton className="h-[420px] w-full rounded-xl" />
+        ) : !showToday && !showTodo && !numbers.length ? (
+          <p className="rounded-xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{t('empty')}</p>
+        ) : (
+          <>
+            {!showToday ? null : bookings.data ? (
+              <DayStats
+                numbers={dayNumbers(today, bookings.data, tz)}
+                money={money}
+                shows={{ booked: visible.includes('stat-bookings-today'), completed: visible.includes('stat-completed'), money: showMoney }}
+                formatMoney={formatMoney}
+              />
+            ) : bookings.failed ? (
+              <p role="status" className="rounded-xl border border-border bg-card px-5 py-4 text-sm text-muted-foreground">
+                {t('day.loadFailed')}
+              </p>
+            ) : (
+              <Skeleton className="h-28 w-full rounded-xl" />
+            )}
+
+            {showToday && !(bookings.failed && !bookings.data) ? (
+              board ? (
+                <DayLanes board={board} day={today} now={now} tz={tz} />
+              ) : people.failed ? null : (
+                <Skeleton className="hidden h-60 w-full rounded-xl md:block" />
+              )
+            ) : null}
+
+            <div className={cn('grid min-w-0 items-start gap-[18px]', showToday && 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]')}>
+              {showToday && bookings.data ? <DaySchedule rows={todayRows} day={today} now={now} tz={tz} /> : null}
+              <div className="grid min-w-0 gap-[18px]">
+                {showToday && bookings.data && people.data ? (
+                  <TwoWeeks days={fullness(today, DAYS, bookings.data, people.data.clinic, tz)} today={today} />
+                ) : null}
+                {busyDay ? attention : null}
+              </div>
+            </div>
+            {busyDay ? null : attention}
+
+            {numbers.length ? (
+              <section aria-labelledby="period-title" className="mt-3 flex flex-col gap-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 id="period-title" className="text-xl font-bold tracking-[-0.02em] text-foreground">
+                    {t('period')}
+                  </h2>
+                  <RangePicker filters={{ ...filters, branch }} range={range} today={today} onChange={setFilters} />
+                </div>
+                <Numbers cards={numbers} range={range} branch={branch} now={now} narrowed={!!branch || scope.type !== 'all'} />
+              </section>
+            ) : null}
+          </>
+        )}
+      </div>
     </div>
   )
 }

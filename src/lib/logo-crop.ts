@@ -31,10 +31,13 @@ export function resizeCrop(r: Rect, corner: Corner, dx: number, dy: number, imgW
   const fy = north ? r.y + r.h : r.y;
   const roomW = west ? fx : imgW - fx;
   const roomH = north ? fy : imgH - fy;
-  let w = r.w + (west ? -dx : dx);
-  let h = r.h + (north ? -dy : dy);
+  const dw = west ? -dx : dx;
+  const dh = north ? -dy : dy;
+  let w = r.w + dw;
+  let h = r.h + dh;
   if (square) {
-    const side = clamp(Math.max(w, h), MIN_CROP, Math.min(roomW, roomH));
+    // Both sides follow the larger move, whether it grows or shrinks the box.
+    const side = clamp(r.w + (Math.abs(dw) >= Math.abs(dh) ? dw : dh), MIN_CROP, Math.min(roomW, roomH));
     w = h = side;
   } else {
     w = clamp(w, MIN_CROP, roomW);

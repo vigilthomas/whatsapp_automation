@@ -8,9 +8,10 @@
  * role's switches in Access Control (designations.dashboard_cards,
  * migration 069). Where they sit is fixed by the page itself.
  *
- * Ids are stored in those switches. `upcoming-appointments` is the line
- * about today under the date now: it kept the old id so a role that had
- * it switched off still doesn't see who's next.
+ * Ids are stored in those switches. `upcoming-appointments` is everything
+ * about today now (numbers, lanes, schedule, two weeks, who's next): it
+ * kept the old id so a role that had it switched off still doesn't see
+ * who's next. Money in any of those also needs `stat-takings`.
  */
 import type { ModuleId } from "@/lib/auth/module-access";
 

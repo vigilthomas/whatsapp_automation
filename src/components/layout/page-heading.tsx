@@ -34,7 +34,7 @@ export function PageHeading({
   return (
     <div className={cn("flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between", className)}>
       <div className="flex min-w-0 items-center gap-2">
-        <h1 className="truncate font-heading text-2xl font-bold tracking-tight text-foreground">
+        <h1 className="truncate font-heading text-[27px] leading-tight font-bold tracking-[-0.025em] text-foreground">
           {title ?? menuLabel}
         </h1>
         {children}

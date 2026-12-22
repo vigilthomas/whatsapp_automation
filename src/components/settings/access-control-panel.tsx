@@ -89,14 +89,14 @@ function AccessToggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "inline-flex size-6 items-center justify-center rounded-full border transition-colors",
+        "inline-flex size-6 items-center justify-center rounded-md border transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         "disabled:cursor-not-allowed disabled:opacity-60",
         checked
           ? "border-primary bg-primary text-primary-foreground"
           : mixed
             ? "border-primary text-primary"
-            : "border-border bg-card text-transparent hover:border-primary/60",
+            : "border-input bg-card text-transparent hover:border-primary",
       )}
     >
       {mixed && !checked ? (
@@ -132,7 +132,7 @@ function DesignationPicker({
 
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <span className="text-sm font-medium text-foreground">{t("designations")}</span>
+      <span className="text-sm font-medium text-foreground xl:hidden">{t("designations")}</span>
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -142,7 +142,7 @@ function DesignationPicker({
       >
         <PopoverTrigger
           disabled={loading || designations.length === 0}
-          className="flex h-10 w-full min-w-0 items-center gap-2 rounded-lg border border-input bg-background px-3 text-left text-sm hover:bg-muted disabled:opacity-60 sm:w-72"
+          className="flex h-10 w-full min-w-0 items-center gap-2 rounded-lg border border-input bg-background px-3 text-left text-sm hover:bg-muted disabled:opacity-60 sm:w-72 xl:hidden"
         >
           {loading ? (
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
@@ -211,6 +211,51 @@ function DesignationPicker({
       {action}
       <p className="w-full text-xs text-muted-foreground">{t("designationsHint")}</p>
     </div>
+  );
+}
+
+/** Every role at once, on screens wide enough; the dropdown stands in below that. */
+function RoleList({
+  designations,
+  selectedId,
+  onSelect,
+}: {
+  designations: MasterRecord[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const t = useTranslations("Settings.access");
+  return (
+    <nav aria-label={t("designations")} className="hidden self-start rounded-xl border border-border bg-card p-2 xl:sticky xl:top-0 xl:block">
+      <h2 className="px-2.5 pt-2 pb-1.5 text-[17px] font-bold tracking-[-0.01em] text-foreground">{t("designations")}</h2>
+      <ul className="max-h-[60dvh] overflow-y-auto">
+        {designations.map((d) => {
+          const on = d.id === selectedId;
+          return (
+            <li key={d.id}>
+              <button
+                type="button"
+                aria-current={on ? "true" : undefined}
+                onClick={() => onSelect(d.id)}
+                className={cn(
+                  "flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                  on ? "bg-foreground font-semibold text-background" : "text-foreground hover:bg-muted",
+                )}
+              >
+                <span className="min-w-0 flex-1 break-words">{String(d.name)}</span>
+                <span className="shrink-0 text-xs tabular-nums opacity-80">{parsePermissions(d.permissions).length}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <Link
+        href="/master/designations"
+        className="mt-1 flex min-h-11 items-center gap-1.5 border-t border-border px-2.5 text-sm font-semibold text-foreground underline-offset-4 hover:underline"
+      >
+        <Plus className="size-4" /> {t("manageDesignations")}
+      </Link>
+    </nav>
   );
 }
 
@@ -496,8 +541,9 @@ export function AccessControlPanel() {
   const stickyName = "sticky left-0 z-[1] bg-card";
 
   return (
-    <section className="max-w-5xl animate-in fade-in-50 duration-200">
-      <Card>
+    <section className="grid grid-cols-1 gap-[18px] xl:grid-cols-[240px_minmax(0,1fr)]">
+      <RoleList designations={designations} selectedId={selectedId} onSelect={setSelectedId} />
+      <Card className="min-w-0">
         <CardHeader className="space-y-4">
           <DesignationPicker
             designations={designations}
@@ -540,7 +586,7 @@ export function AccessControlPanel() {
             <CardDescription className="mt-1 text-muted-foreground">{t("matrixDesc")}</CardDescription>
           </div>
           {selected ? (
-            <div role="tablist" aria-label={t("tabsLabel")} className="inline-flex w-fit rounded-lg border border-border p-0.5 text-sm">
+            <div role="tablist" aria-label={t("tabsLabel")} className="flex gap-[18px] border-b border-border text-sm">
               {(["permissions", "dashboard"] as const).map((k) => (
                 <button
                   key={k}
@@ -549,8 +595,8 @@ export function AccessControlPanel() {
                   aria-selected={tab === k}
                   onClick={() => setTab(k)}
                   className={cn(
-                    "rounded-md px-3 py-1.5 transition-colors",
-                    tab === k ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:text-foreground",
+                    "-mb-px min-h-11 border-b-[3px] transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                    tab === k ? "border-lagoon font-bold text-foreground dark:border-teal" : "border-transparent text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {k === "permissions" ? t("tabPermissions") : t("tabDashboard")}
